@@ -1,3 +1,4 @@
+import { connectWorker } from "./worker-client.js";
 import { Store } from "./store.js";
 import { Replication } from "./replication.js";
 
@@ -6,10 +7,11 @@ export interface Collection<T> {
   insert(data: T): Promise<Row<T>>;
   replace(id: string, data: T): Promise<void>;
   delete(id: string): Promise<void>;
+  get(id: string): Promise<Row<T> | undefined>;
   all(): Promise<Row<T>[]>;
   subscribe(listener: (rows: Row<T>[]) => void): () => void;
 }
-type Options = { file?: string; url?: string; token?: string };
+export type Options = { file?: string; url?: string; token?: string };
 export async function connect<
   S extends Record<string, object> = Record<string, Record<string, unknown>>,
 >(app: string, options: Options = {}) {
@@ -20,7 +22,7 @@ export async function connect<
     const endpoint = new URL(url);
     if (
       !token ||
-      !/^[!-~]{32,}$/.test(token) ||
+      !/^[!-~]{32,256}$/.test(token) ||
       endpoint.username ||
       endpoint.password ||
       endpoint.search ||
@@ -45,14 +47,19 @@ export async function connect<
         }
       }
   }
-  const link = url
-    ? new Replication(
+  let link: Replication | undefined;
+  try {
+    if (url && token)
+      link = new Replication(
         store,
-        url.replace(/\/$/, "") + "/v1/" + app,
-        token!,
+        url.replace(/\/$/, "") + "/v2/" + app,
+        token,
         notify,
-      )
-    : undefined;
+      );
+  } catch (error) {
+    store.close();
+    throw error;
+  }
   function collection<T extends object>(name: string): Collection<T> {
     const rows = () => store.rows(name) as Row<T>[];
     function save(key: string | undefined, data: T | null) {
@@ -63,15 +70,16 @@ export async function connect<
           Object.getPrototypeOf(data) !== Object.prototype)
       )
         throw Error("Expected a plain object without id");
-      const id = store.enqueue(name, key, data);
+      const write = store.enqueue(name, key, data);
       link?.sync();
       notify(new Set([name]));
-      return id;
+      return write;
     }
     return {
       async insert(data) {
         if (!data) throw TypeError();
-        return { ...structuredClone(data), id: save(undefined, data) };
+        const write = save(undefined, data);
+        return { ...write.data, id: write.id } as Row<T>;
       },
       async replace(id, data) {
         if (!id || !data) throw TypeError();
@@ -80,6 +88,10 @@ export async function connect<
       async delete(id) {
         if (!id) throw TypeError();
         save(id, null);
+      },
+      async get(id) {
+        const row = store.get(name, id);
+        return row?.data ? ({ ...row.data, id: row.id } as Row<T>) : undefined;
       },
       async all() {
         return rows();
@@ -108,6 +120,7 @@ export async function connect<
       state: link?.state ?? "local",
       error: link?.error,
     }),
+    pending: () => store.request().writes,
     conflicts: () => store.conflicts(),
     dismiss: (id: string) => store.dismiss(id),
     close() {
@@ -133,5 +146,6 @@ export async function connect<
     },
   ) as { $drift: typeof control } & { [K in keyof S]: Collection<S[K]> };
 }
-export const drift = { connect };
+export const drift = { connect, connectWorker };
+export { connectWorker };
 export { monitor } from "./debug.js";

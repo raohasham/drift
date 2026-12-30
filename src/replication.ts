@@ -8,6 +8,7 @@ export class Replication {
   private dirty = false;
   private retries = 0;
   private closed = false;
+  private through?: string;
   state = "offline";
   error?: string;
   constructor(
@@ -22,24 +23,34 @@ export class Replication {
     this.state = "connecting";
     const socket = (this.socket = new WebSocket(this.url, {
       headers: { Authorization: "Bearer " + this.token },
-      maxPayload: 2097152,
+      maxPayload: 5 * 1024 * 1024,
       handshakeTimeout: 10000,
       perMessageDeflate: false,
     }));
     socket.on("open", () => this.sync());
+    socket.on("unexpected-response", (_, response) => {
+      const status = response.statusCode ?? 0;
+      response.destroy();
+      if ([400, 401, 403, 404, 426].includes(status)) {
+        this.block("HTTP " + status);
+      } else {
+        this.error = "HTTP " + status;
+        socket.terminate();
+      }
+    });
     socket.on("error", (error) => {
-      this.error = error.message;
+      if (!this.closed) this.error = error.message;
     });
     socket.on("close", () => {
       clearTimeout(this.timer);
       this.busy = false;
+      if (this.closed) return;
+      this.through = undefined;
       this.state = "offline";
-      if (!this.closed)
-        this.timer = setTimeout(
-          () => this.open(),
-          Math.min(30000, 300 * 2 ** this.retries++) *
-            (0.5 + Math.random() / 2),
-        );
+      this.timer = setTimeout(
+        () => this.open(),
+        Math.min(30000, 300 * 2 ** this.retries++) * (0.5 + Math.random() / 2),
+      );
     });
     socket.on("message", (raw) => {
       if (this.closed) return;
@@ -47,19 +58,28 @@ export class Replication {
         const page = JSON.parse(raw.toString());
         if (page === null) return this.sync();
         if (!this.busy) throw Error("Unexpected response");
-        const changed = this.store.apply(page);
+        if (typeof page?.error === "string") return this.block(page.error);
+        const { changed, more, through } = this.store.apply(page, this.through);
+        if (through) this.through = through;
+        if (
+          this.through &&
+          BigInt(this.store.status().cursor) >= BigInt(this.through)
+        )
+          this.through = undefined;
         this.busy = false;
         clearTimeout(this.timer);
         this.state = "online";
         this.error = undefined;
         this.retries = 0;
-        if (this.dirty || page.length === 16 || this.store.status().pending)
-          this.sync();
+        if (this.dirty || more || this.store.status().pending) this.sync();
         else this.timer = setTimeout(() => this.sync(), 10000);
         this.notify(changed);
       } catch (error) {
-        this.error = String(error);
-        socket.terminate();
+        this.block(
+          error instanceof Error
+            ? error.name + ": invalid or unwritable feed"
+            : "Invalid replication response",
+        );
       }
     });
   }
@@ -74,11 +94,23 @@ export class Replication {
     this.busy = true;
     this.dirty = false;
     this.timer = setTimeout(() => socket.terminate(), 15000);
-    socket.send(JSON.stringify(this.store.request()));
+    try {
+      socket.send(JSON.stringify(this.store.request(this.through)));
+    } catch {
+      this.block("Failed to read mutation queue");
+    }
+  }
+  private block(reason: string) {
+    this.state = "blocked";
+    this.error = reason;
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.socket?.terminate();
   }
   close() {
     this.closed = true;
     clearTimeout(this.timer);
-    this.socket?.terminate();
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.close(1000);
+    else this.socket?.terminate();
   }
 }

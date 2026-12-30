@@ -1,28 +1,24 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
-
-const id = z.uuid();
-const sequence = z.string().regex(/^\d+$/);
-const mutation = z.object({
-  collection: z.string().regex(/^\w{1,64}$/),
-  id,
-  mutation: id,
-  base: id.nullable(),
-  data: z.record(z.string(), z.json()).nullable(),
-});
-const page = z
-  .array(z.object({ seq: sequence, accepted: z.boolean(), write: mutation }))
-  .max(16);
-type Write = z.infer<typeof mutation>;
+import { mutation, response, checkValue, type Write } from "./protocol.js";
 
 export class Store {
   private db: DatabaseSync;
+  private readonly statements = new Map<string, StatementSync>();
+  private prepare(sql: string) {
+    let statement = this.statements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql);
+      this.statements.set(sql, statement);
+    }
+    return statement;
+  }
   constructor(file: string, app: string) {
     this.db = new DatabaseSync(file);
     try {
       this.db.exec(`
- PRAGMA busy_timeout=5000;
+ PRAGMA busy_timeout=250;
+ PRAGMA locking_mode=EXCLUSIVE;
  PRAGMA journal_mode=WAL;
  PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),app TEXT,cursor TEXT);
@@ -34,7 +30,20 @@ export class Store {
  SELECT collection,id,body FROM heads h WHERE NOT EXISTS(SELECT 1 FROM pending p WHERE p.collection=h.collection AND p.id=h.id)
  UNION ALL SELECT collection,id,body FROM pending WHERE position IN (SELECT max(position) FROM pending GROUP BY collection,id);
  `);
-      this.db.prepare("INSERT OR IGNORE INTO meta VALUES(1,?,?)").run(app, "0");
+      if (
+        !this.db
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('meta') WHERE name='anchor'",
+          )
+          .get()
+      ) {
+        this.db.exec("ALTER TABLE meta ADD COLUMN anchor TEXT");
+      }
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO meta(singleton,app,cursor) VALUES(1,?,?)",
+        )
+        .run(app, "0");
       if (this.db.prepare("SELECT app FROM meta").get()?.app !== app)
         throw Error("SQLite file belongs to another app");
     } catch (error) {
@@ -52,7 +61,7 @@ export class Store {
       this.db.exec("COMMIT");
       return value;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -65,15 +74,24 @@ export class Store {
         return write.data ? [{ ...write.data, id: write.id }] : [];
       });
   }
+  get(collection: string, record: string): Write | undefined {
+    const row =
+      this.prepare(
+        "SELECT body FROM pending WHERE collection=? AND id=? ORDER BY position DESC LIMIT 1",
+      ).get(collection, record) ??
+      this.prepare("SELECT body FROM heads WHERE collection=? AND id=?").get(
+        collection,
+        record,
+      );
+    return row && JSON.parse(String(row.body));
+  }
   enqueue(collection: string, key: string | undefined, data: object | null) {
     return this.atomic(() => {
       const record = key ?? randomUUID();
-      const row = this.db
-        .prepare("SELECT body FROM visible WHERE collection=? AND id=?")
-        .get(collection, record);
-      const head: Write | undefined = row && JSON.parse(String(row.body));
+      const head = key === undefined ? undefined : this.get(collection, record);
       if (key !== undefined && !head?.data)
         throw Error("Record does not exist");
+      checkValue(data);
       const write = mutation.parse({
         collection,
         id: record,
@@ -84,55 +102,85 @@ export class Store {
       const body = JSON.stringify(write);
       if (Buffer.byteLength(body) > 60000)
         throw RangeError("Mutation exceeds 60000 bytes");
-      this.db
-        .prepare(
-          "INSERT INTO pending(mutation,collection,id,body) VALUES(?,?,?,?)",
-        )
-        .run(write.mutation, collection, record, body);
-      return record;
+      this.prepare(
+        "INSERT INTO pending(mutation,collection,id,body) VALUES(?,?,?,?)",
+      ).run(write.mutation, collection, record, body);
+      return write;
     });
   }
-  request() {
-    const row = this.db
-      .prepare("SELECT body FROM pending ORDER BY position LIMIT 1")
-      .get();
-    return {
-      cursor: String(this.db.prepare("SELECT cursor FROM meta").get()?.cursor),
-      write: row ? JSON.parse(String(row.body)) : null,
+
+  private checkpoint() {
+    return this.prepare("SELECT cursor,anchor FROM meta").get() as {
+      cursor: string;
+      anchor: string | null;
     };
   }
-  apply(input: unknown) {
-    const events = page.parse(input);
-    return this.atomic(() => {
-      let cursor = this.request().cursor;
-      const changed = new Set<string>();
-      for (const { seq, write, accepted } of events) {
-        if (BigInt(seq) <= BigInt(cursor)) throw Error("Invalid feed order");
-        cursor = seq;
-        const own = this.db
-          .prepare("DELETE FROM pending WHERE mutation=?")
-          .run(write.mutation).changes;
-        if (accepted)
-          this.db
-            .prepare("INSERT OR REPLACE INTO heads VALUES(?,?,?)")
-            .run(write.collection, write.id, JSON.stringify(write));
-        else if (own)
-          this.db
-            .prepare("INSERT INTO conflicts VALUES(?,?)")
-            .run(write.mutation, JSON.stringify(write));
-        if (accepted || own) changed.add(write.collection);
+  request(waitFor?: string) {
+    const { cursor, anchor } = this.checkpoint();
+    const writes: Write[] = [];
+    if (!waitFor || BigInt(cursor) >= BigInt(waitFor)) {
+      let bytes = 0;
+      for (const row of this.prepare(
+        "SELECT body FROM pending ORDER BY position LIMIT 32",
+      ).iterate()) {
+        const body = String(row.body);
+        bytes += Buffer.byteLength(body);
+        if (bytes > 500000) break;
+        writes.push(JSON.parse(body));
       }
-      if (events.length)
-        this.db.prepare("UPDATE meta SET cursor=?").run(cursor);
-      return changed;
+    }
+    return { cursor, anchor, writes };
+  }
+  apply(input: unknown, waiting?: string) {
+    const { events, more, through } = response.parse(input);
+    const changed = new Set<string>();
+    const target = through ?? waiting;
+    const last = events.at(-1)?.seq;
+    if (target && (!last || (!more && BigInt(target) > BigInt(last))))
+      throw Error("Incomplete replication feed");
+    if (more && events.length !== 64) throw Error("Short page");
+    if (!events.length) {
+      if (more || through) throw Error("Missing replication events");
+      return { changed, more, through };
+    }
+    return this.atomic(() => {
+      let { cursor, anchor } = this.checkpoint();
+      for (const event of events) {
+        const { seq, accepted, mutation: key, write } = event;
+        if (BigInt(seq) <= BigInt(cursor)) throw Error("Invalid feed order");
+        if (write && (!accepted || write.mutation !== key))
+          throw Error("Invalid event body");
+        cursor = seq;
+        anchor = key;
+        const own = this.prepare(
+          "DELETE FROM pending WHERE mutation=? RETURNING body,collection",
+        ).get(key);
+        if (own) {
+          changed.add(String(own.collection));
+          if (!accepted)
+            this.prepare("INSERT INTO conflicts VALUES(?,?)").run(
+              key,
+              own.body,
+            );
+        }
+        if (accepted && (write || own)) {
+          const head: Write = write ?? JSON.parse(String(own?.body));
+          this.prepare("INSERT OR REPLACE INTO heads VALUES(?,?,?)").run(
+            head.collection,
+            head.id,
+            JSON.stringify(head),
+          );
+          changed.add(head.collection);
+        }
+      }
+      this.prepare("UPDATE meta SET cursor=?,anchor=?").run(cursor, anchor);
+      return { changed, more, through };
     });
   }
   status() {
-    return this.db
-      .prepare(
-        "SELECT cursor,(SELECT count(*) FROM pending) pending,(SELECT count(*) FROM conflicts) conflicts FROM meta",
-      )
-      .get() as { cursor: string; pending: number; conflicts: number };
+    return this.prepare(
+      "SELECT cursor,(SELECT count(*) FROM pending) pending,(SELECT count(*) FROM conflicts) conflicts FROM meta",
+    ).get() as { cursor: string; pending: number; conflicts: number };
   }
   conflicts(): Write[] {
     return this.db

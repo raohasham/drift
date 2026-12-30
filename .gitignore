@@ -3,3 +3,6 @@ dist/
 target/
 *.sqlite*
 .env
+.env.*
+devices.json
+*.tgz

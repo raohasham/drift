@@ -1,4 +1,9 @@
+mod auth;
+mod protocol;
+mod repository;
+
 use anyhow::{Result, ensure};
+use auth::Registry;
 use axum::{
     Router,
     extract::{
@@ -9,143 +14,96 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use deadpool_postgres::{Manager, Pool};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{env, sync::Arc, time::Duration};
-use subtle::ConstantTimeEq;
-use tokio::{net::TcpListener, sync::watch, time::timeout};
-use uuid::Uuid;
+use deadpool_postgres::{Manager, Pool, Runtime};
+use postgres_native_tls::MakeTlsConnector;
+use protocol::{MAX_FRAME, Reject, Request};
+use repository::Repository;
+use std::{
+    env,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    time::{Instant, timeout},
+};
+use tokio_postgres::config::{Host, SslMode};
+
+const MAX_SESSIONS: usize = 128;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Service {
-    pool: Pool,
-    app: String,
-    auth: String,
+    repo: Repository,
+    devices: Registry,
+    sessions: Arc<Semaphore>,
     changes: watch::Sender<()>,
+    exchanges: AtomicU64,
+    failures: AtomicU64,
 }
 
-#[derive(Deserialize)]
-struct Request {
-    cursor: String,
-    write: Option<Mutation>,
-}
-
-#[derive(Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Mutation {
-    mutation: Uuid,
-    collection: String,
-    id: Uuid,
-    base: Option<Uuid>,
-    data: Option<serde_json::Map<String, Value>>,
+async fn send(socket: &mut WebSocket, body: String) -> Result<()> {
+    timeout(IO_TIMEOUT, socket.send(Message::Text(body.into()))).await??;
+    Ok(())
 }
 
 impl Service {
-    async fn commit(&self, m: Mutation) -> Result<()> {
-        let payload = serde_json::to_string(&m)?;
-        ensure!(
-            payload.len() <= 65536
-                && (1..=64).contains(&m.collection.len())
-                && m.collection
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        );
-        let mut conn = self.pool.get().await?;
-        let tx = conn.transaction().await?;
-        tx.query_one(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-            &[&self.app],
-        )
-        .await?;
-        if let Some(row) = tx
-            .query_opt(
-                "SELECT payload FROM drift_events WHERE app=$1 AND mutation=$2",
-                &[&self.app, &m.mutation],
-            )
-            .await?
-        {
-            ensure!(serde_json::from_str::<Mutation>(row.get(0))? == m);
-            return Ok(());
+    async fn process(&self, device: &auth::Device, body: &str) -> Result<String> {
+        let req: Request = serde_json::from_str(body).map_err(|_| Reject::Invalid)?;
+        let cursor = req.validate(device)?;
+        let (response, changed) =
+            timeout(IO_TIMEOUT, self.repo.exchange(&device.name, req, cursor)).await??;
+        if changed {
+            self.changes.send_replace(());
         }
-        let head = tx
-            .query_opt(
-                "SELECT mutation FROM drift_events
-             WHERE app=$1 AND collection=$2 AND record=$3 AND accepted
-             ORDER BY seq DESC LIMIT 1",
-                &[&self.app, &m.collection, &m.id],
-            )
-            .await?
-            .map(|row| row.get::<_, Uuid>(0));
-        let accepted = head == m.base;
-        tx.execute(
-            "INSERT INTO drift_events(app,mutation,collection,record,accepted,payload)
-             VALUES($1,$2,$3,$4,$5,$6)",
-            &[
-                &self.app,
-                &m.mutation,
-                &m.collection,
-                &m.id,
-                &accepted,
-                &payload,
-            ],
-        )
-        .await?;
-        tx.commit().await?;
-        self.changes.send_replace(());
-        Ok(())
-    }
-    async fn page(&self, cursor: i64) -> Result<Vec<Value>> {
-        let rows = self
-            .pool
-            .get()
-            .await?
-            .query(
-                "SELECT seq,accepted,payload FROM drift_events
-             WHERE app=$1 AND seq>$2 ORDER BY seq LIMIT 16",
-                &[&self.app, &cursor],
-            )
-            .await?;
-        rows.iter()
-            .map(|row| {
-                let write: Value = serde_json::from_str(row.get(2))?;
-                Ok(json!({
-                    "seq": row.get::<_,i64>(0).to_string(),
-                    "accepted": row.get::<_,bool>(1),
-                    "write": write
-                }))
-            })
-            .collect()
+        self.exchanges.fetch_add(1, Relaxed);
+        Ok(serde_json::to_string(&response)?)
     }
 
-    async fn session(&self, mut socket: WebSocket) -> Result<()> {
+    async fn session(&self, device: &auth::Device, mut socket: WebSocket) -> Result<()> {
         let mut changes = self.changes.subscribe();
+        let mut idle = Instant::now() + Duration::from_secs(45);
+        let mut next = Instant::now();
+        let mut hinted = false;
         loop {
             let frame = tokio::select! {
-                result = timeout(Duration::from_secs(45), socket.recv()) => result?,
-                _ = changes.changed() => {
-                    let hint = Message::Text("null".into());
-                    timeout(Duration::from_secs(10), socket.send(hint)).await??;
+                _ = tokio::time::sleep_until(idle) => return Ok(()),
+                _ = changes.changed(), if !hinted => {
+                    send(&mut socket,"null".into()).await?;
+                    hinted=true;
                     continue;
                 }
+                frame=socket.recv()=>frame,
             };
             let Some(frame) = frame else { return Ok(()) };
             match frame? {
                 Message::Text(body) => {
-                    let req: Request = serde_json::from_str(&body)?;
-                    let cursor = req.cursor.parse::<i64>()?;
-                    ensure!(cursor >= 0);
-                    if let Some(write) = req.write {
-                        self.commit(write).await?;
+                    idle = Instant::now() + Duration::from_secs(45);
+                    tokio::time::sleep_until(next).await;
+                    next = Instant::now() + Duration::from_millis(5);
+                    hinted = false;
+                    changes.borrow_and_update();
+                    match self.process(device, &body).await {
+                        Ok(reply) => send(&mut socket, reply).await?,
+                        Err(error) => {
+                            self.failures.fetch_add(1, Relaxed);
+                            if let Some(reason) = error.downcast_ref::<Reject>() {
+                                send(
+                                    &mut socket,
+                                    serde_json::json!({"error":reason.code()}).to_string(),
+                                )
+                                .await?;
+                                return Ok(());
+                            }
+                            return Err(error);
+                        }
                     }
-                    let page = self.page(cursor).await?;
-                    timeout(
-                        Duration::from_secs(10),
-                        socket.send(Message::Text(serde_json::to_string(&page)?.into())),
-                    )
-                    .await??;
                 }
                 Message::Close(_) => return Ok(()),
-                Message::Binary(_) => anyhow::bail!("binary frame"),
+                Message::Binary(_) => return Err(Reject::Invalid.into()),
                 _ => {}
             }
         }
@@ -162,52 +120,144 @@ async fn connect(
         .get("authorization")
         .map(|h| h.as_bytes())
         .unwrap_or_default();
-    if app != service.app || !bool::from(service.auth.as_bytes().ct_eq(auth)) {
+    let Some(device) = service
+        .devices
+        .authenticate(auth)
+        .filter(|_| app == service.repo.app)
+        .cloned()
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
-    ws.max_message_size(131072)
-        .max_frame_size(131072)
+    };
+    let Ok(permit) = service.sessions.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
         .on_upgrade(move |socket| async move {
-            if let Err(error) = service.session(socket).await {
-                eprintln!("Session ended: {error}");
+            let _permit = permit;
+            if let Err(error) = service.session(&device, socket).await {
+                eprintln!("session ended device={} error={error}", device.name)
             }
         })
 }
 
+async fn ready(State(service): State<Arc<Service>>) -> StatusCode {
+    let probe = async {
+        service
+            .repo
+            .pool
+            .get()
+            .await?
+            .simple_query("SELECT 1")
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    if matches!(timeout(Duration::from_secs(2), probe).await, Ok(Ok(()))) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+async fn metrics(State(s): State<Arc<Service>>) -> String {
+    format!(
+        "drift_sessions {}\ndrift_exchanges_total {}\ndrift_exchange_errors_total {}\n",
+        MAX_SESSIONS - s.sessions.available_permits(),
+        s.exchanges.load(Relaxed),
+        s.failures.load(Relaxed)
+    )
+}
+
+async fn database() -> Result<Pool> {
+    let mut config: tokio_postgres::Config = env::var("DATABASE_URL")?.parse()?;
+    let options = format!(
+        "{} -c statement_timeout=9000 -c idle_in_transaction_session_timeout=15000",
+        config.get_options().unwrap_or_default()
+    );
+    config.options(options);
+    config
+        .connect_timeout(Duration::from_secs(4))
+        .application_name("drift");
+    let local = config.get_hostaddrs().iter().all(|ip| ip.is_loopback())
+        && config.get_hosts().iter().all(|h| match h {
+            Host::Tcp(host) => matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"),
+            #[cfg(unix)]
+            Host::Unix(_) => true,
+        });
+    if !local || env::var_os("DRIFT_PG_CA").is_some() {
+        config.ssl_mode(SslMode::Require);
+    }
+    let mut tls = native_tls::TlsConnector::builder();
+    if let Some(path) = env::var_os("DRIFT_PG_CA") {
+        tls.add_root_certificate(native_tls::Certificate::from_pem(&std::fs::read(path)?)?);
+    }
+    let pool = Pool::builder(Manager::new(config, MakeTlsConnector::new(tls.build()?)))
+        .runtime(Runtime::Tokio1)
+        .max_size(16)
+        .wait_timeout(Some(Duration::from_secs(4)))
+        .create_timeout(Some(Duration::from_secs(5)))
+        .recycle_timeout(Some(Duration::from_secs(2)))
+        .build()?;
+    if env::var("DRIFT_MIGRATE").as_deref() == Ok("0") {
+        pool.get()
+            .await?
+            .simple_query("SELECT device,fingerprint FROM drift_events LIMIT 0")
+            .await?;
+        return Ok(pool);
+    }
+    let mut conn = pool.get().await?;
+    let tx = conn.transaction().await?;
+    tx.batch_execute("SET LOCAL lock_timeout='10s'; SELECT pg_advisory_xact_lock(1372012455);")
+        .await?;
+    tx.batch_execute(include_str!("schema.sql")).await?;
+    tx.commit().await?;
+    Ok(pool)
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("register SIGTERM");
+        tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let token = env::var("DRIFT_TOKEN")?;
-    ensure!(token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()));
     let app = env::var("DRIFT_APP")?;
     ensure!(
-        !app.is_empty()
-            && app.len() <= 64
-            && app
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        auth::valid_name(&app.replace('-', "_")),
+        "invalid DRIFT_APP"
     );
-    let pool = Pool::builder(Manager::new(
-        env::var("DATABASE_URL")?.parse()?,
-        tokio_postgres::NoTls,
-    ))
-    .max_size(16)
-    .build()?;
-    pool.get()
-        .await?
-        .batch_execute(include_str!("schema.sql"))
-        .await?;
+    let bind: std::net::SocketAddr = env::var("DRIFT_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8080".into())
+        .parse()?;
+    ensure!(
+        bind.ip().is_loopback() || env::var_os("DRIFT_DEVICES").is_some(),
+        "non-loopback listeners require DRIFT_DEVICES"
+    );
+    let devices = Registry::load()?;
+    let pool = database().await?;
     let service = Arc::new(Service {
-        pool,
-        app,
-        auth: format!("Bearer {token}"),
+        repo: Repository { pool, app },
+        devices,
+        sessions: Arc::new(Semaphore::new(MAX_SESSIONS)),
         changes: watch::channel(()).0,
+        exchanges: AtomicU64::new(0),
+        failures: AtomicU64::new(0),
     });
     let router = Router::new()
-        .route("/v1/{app}", get(connect))
+        .route("/v2/{app}", get(connect))
+        .route("/livez", get(|| async { StatusCode::OK }))
+        .route("/readyz", get(ready))
+        .route("/metrics", get(metrics))
         .with_state(service);
-    let listener =
-        TcpListener::bind(env::var("DRIFT_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()))
-            .await?;
-    axum::serve(listener, router).await?;
+    let listener = TcpListener::bind(bind).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown())
+        .await?;
     Ok(())
 }
