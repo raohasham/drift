@@ -2,7 +2,7 @@
 
 ## Order and consistency
 
-SQLite stores committed heads separately from a durable FIFO of pending writes. The last pending edit for a record overlays its committed value. Each edit carries a random mutation UUID and the UUID of the preceding visible version as its base. A null base creates a record. Deletes retain a versioned tombstone.
+SQLite stores committed heads separately from a durable FIFO of pending writes. The last pending edit for a record overlays its committed value. Each edit carries a random mutation UUID and the UUID of the preceding visible version as its base. A null base creates a record. Deletes retain a versioned tombstone. The server rejects any further edits to a deleted ID, even with the deletion version as a base. Both base and data must be explicit. Missing data is invalid. Only an explicit null requests a deletion.
 
 PostgreSQL serializes appends with one transaction advisory lock per app. Acquiring the lock before assigning sequence numbers prevents a lower sequence from becoming visible after a client has advanced. Use PostgreSQL's default READ COMMITTED isolation and the primary for all service connections. Sequence numbers can have gaps. They travel as decimal strings to preserve 64-bit precision.
 
@@ -42,3 +42,12 @@ Transport limits are 32 writes per request, 512 KiB inbound on the service and 5
 | Transport | src/main.rs and src/replication.ts | A lost response must be safe to retry. |
 | SDK method | src/index.ts, src/worker-client.ts and src/worker.ts | Exercise both execution modes and shutdown during work. |
 | Permissions | src/auth.rs | Denied requests must leave both the local queue and server history intact. |
+
+
+## Concurrency checks
+
+The local compare-and-set reads the visible head and inserts its dependent mutation within BEGIN IMMEDIATE. Pending edits also have versions. A second caller using the previous version loses immediately. A shared stable UUID prevents two successful creations at the server even when the devices have never synchronized. Results are ordered by server commit, independent of terminal clock skew.
+
+The SDK exposes two execution modes backed by the same store. Worker requests use a closed set of commands. Both sides validate messages, and the caller validates operation results. The TypeScript proxy maps dynamic collection properties to the caller's declared schema. Type declarations alone cannot validate arbitrary application documents.
+
+Run the integration suite to exercise payment versus void, competing reservations, stale ticket edits, lock expiration and duplicate replay. Run the local suite for abrupt process death, reentrant subscription changes and simultaneous inventory saves. Cargo forbids unsafe Rust in the Drift crate. CI also rejects direct unwrap, expect, panic, todo and unimplemented calls through Clippy.

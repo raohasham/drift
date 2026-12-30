@@ -16,3 +16,14 @@ anyhow = "1"
 postgres-native-tls = "0.5.3"
 native-tls = "0.2.18"
 sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

@@ -20,6 +20,9 @@ test("bad values cannot poison later writes", async (t) => {
   const deep = Array.from({ length: 35 }).reduce((x) => [x], 1);
   for (const value of [
     cycle,
+    Array(1000000),
+    { [Symbol("ignored")]: 1 },
+    Object.defineProperty({}, "hidden", { value: 1 }),
     deep,
     new Date(),
     Number.MAX_SAFE_INTEGER + 1,
@@ -120,4 +123,27 @@ test("only encrypted remote endpoints and valid app names are allowed", async ()
   };
   await assert.rejects(drift.connect("pos", options), /secure/);
   await assert.rejects(drift.connect("../pos", options), /Invalid app/);
+});
+test("reentrant listeners cannot call an unsubscribed observer or silently duplicate a queue entry", async (t) => {
+  const db = await drift.connect("pos", { url: "", file: ":memory:" });
+  t.after(() => db.$drift.close());
+  let second = 0;
+  let correction;
+  let cancel = () => {};
+  db.orders.subscribe((rows) => {
+    if (rows[0]?.total === 200) {
+      cancel();
+      correction = db.orders.compareAndSet(
+        rows[0].id,
+        db.$drift.pending()[0].mutation,
+        { total: 150 },
+      );
+    }
+  });
+  cancel = db.orders.subscribe(() => second++);
+  const { id } = await db.orders.insert({ total: 200 });
+  await correction;
+  assert.equal(second, 1);
+  assert.equal((await db.orders.get(id)).total, 150);
+  assert.equal(db.$drift.status().pending, 2);
 });

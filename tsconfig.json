@@ -5,7 +5,18 @@
     "module": "NodeNext",
     "outDir": "dist",
     "declaration": true,
-    "noEmitOnError": true
+    "noEmitOnError": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "exactOptionalPropertyTypes": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "noPropertyAccessFromIndexSignature": true
   },
-  "include": ["src/*.ts"]
+  "include": [
+    "src/*.ts"
+  ]
 }

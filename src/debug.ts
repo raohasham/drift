@@ -3,7 +3,7 @@ interface Status {
   cursor: string;
   pending: number;
   conflicts: number;
-  error?: string;
+  error?: string | undefined;
 }
 
 export function monitor(

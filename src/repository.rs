@@ -10,10 +10,35 @@ pub struct Repository {
     pub app: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Head {
+    Vacant,
+    Active(Uuid),
+    Deleted,
+}
+
+impl Head {
+    fn apply(&mut self, base: Option<Uuid>, mutation: Uuid, delete: bool) -> bool {
+        let allowed = match *self {
+            Self::Vacant => base.is_none() && !delete,
+            Self::Active(current) => base == Some(current),
+            Self::Deleted => false,
+        };
+        if allowed {
+            *self = if delete {
+                Self::Deleted
+            } else {
+                Self::Active(mutation)
+            };
+        }
+        allowed
+    }
+}
+
 struct Lookup {
     seq: Option<i64>,
     digest: Option<Vec<u8>>,
-    head: Option<Uuid>,
+    head: Head,
 }
 
 #[derive(Default)]
@@ -49,11 +74,16 @@ impl Repository {
         let mut lookup = HashMap::new();
         for row in rows {
             lookup.insert(
-                row.get::<_, Uuid>(0),
+                row.try_get::<_, Uuid>(0)?,
                 Lookup {
-                    seq: row.get(1),
-                    digest: row.get(2),
-                    head: row.get(3),
+                    seq: row.try_get(1)?,
+                    digest: row.try_get(2)?,
+                    head: match (row.try_get(3)?, row.try_get(4)?) {
+                        (None, None) => Head::Vacant,
+                        (Some(_), Some(true)) => Head::Deleted,
+                        (Some(id), Some(false)) => Head::Active(id),
+                        _ => anyhow::bail!("inconsistent record head"),
+                    },
                 },
             );
         }
@@ -71,10 +101,7 @@ impl Repository {
                 continue;
             }
             let head = heads.entry((&m.collection, m.id)).or_insert(current.head);
-            let accepted = *head == m.base && (head.is_some() || m.data.is_some());
-            if accepted {
-                *head = Some(m.mutation)
-            }
+            let accepted = head.apply(m.base, m.mutation, m.data.is_none());
             batch.ids.push(m.mutation);
             batch.collections.push(m.collection.clone());
             batch.records.push(m.id);
@@ -99,7 +126,7 @@ impl Repository {
             )
             .await?;
         for row in inserted {
-            through = through.max(row.get(0))
+            through = through.max(row.try_get(0)?)
         }
         Ok((through, true))
     }
@@ -118,7 +145,7 @@ impl Repository {
                     &[&self.app, &cursor],
                 )
                 .await?;
-            let found = anchor.map(|r| r.get::<_, Uuid>(0));
+            let found = anchor.map(|r| r.try_get::<_, Uuid>(0)).transpose()?;
             if found.is_none() || (req.anchor.is_some() && req.anchor != found) {
                 return Err(Reject::History.into());
             }
@@ -140,19 +167,20 @@ impl Repository {
                 &[&self.app, &cursor, &(PAGE + 1)],
             )
             .await?;
-        let more = rows.len() > PAGE as usize;
+        let limit = usize::try_from(PAGE)?;
+        let more = rows.len() > limit;
         let mut events = Vec::with_capacity(rows.len());
-        for row in rows.into_iter().take(PAGE as usize) {
-            let accepted = row.get(2);
-            let payload: &str = row.get(3);
+        for row in rows.into_iter().take(limit) {
+            let accepted = row.try_get(2)?;
+            let payload: &str = row.try_get(3)?;
             let write = if accepted && !payload.is_empty() {
                 Some(serde_json::from_str(payload)?)
             } else {
                 None
             };
             events.push(Event {
-                seq: row.get::<_, i64>(0).to_string(),
-                mutation: row.get(1),
+                seq: row.try_get::<_, i64>(0)?.to_string(),
+                mutation: row.try_get(1)?,
                 accepted,
                 write,
             });
@@ -165,5 +193,28 @@ impl Repository {
             },
             changed,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Head;
+    use uuid::Uuid;
+
+    #[test]
+    fn a_conflict_does_not_advance_the_record() {
+        let first = Uuid::from_u128(1);
+        let stale = Uuid::from_u128(2);
+        let next = Uuid::from_u128(3);
+        let mut head = Head::Vacant;
+        assert!(!head.apply(None, stale, true));
+        assert!(head.apply(None, first, false));
+        assert!(!head.apply(None, stale, false));
+        assert!(!head.apply(Some(stale), next, false));
+        assert_eq!(head, Head::Active(first));
+        assert!(head.apply(Some(first), next, true));
+        assert!(!head.apply(Some(next), stale, false));
+        assert!(!head.apply(None, stale, false));
+        assert_eq!(head, Head::Deleted);
     }
 }

@@ -1,3 +1,4 @@
+import type { Status } from "./api.js";
 import WebSocket from "ws";
 import type { Store } from "./store.js";
 
@@ -8,9 +9,9 @@ export class Replication {
   private dirty = false;
   private retries = 0;
   private closed = false;
-  private through?: string;
-  state = "offline";
-  error?: string;
+  private through: string | undefined;
+  state: Status["state"] = "offline";
+  error: string | undefined;
   constructor(
     private store: Store,
     private url: string,

@@ -1,34 +1,70 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { connect } from "./index.js";
-import type { Command } from "./worker-client.js";
+import { initialization, envelope, type Command } from "./rpc.js";
 
-const port = parentPort!;
-const db = await connect(workerData.app, workerData.options);
+if (!parentPort) throw Error("Drift worker requires a parent port");
+const port = parentPort;
+const { app, options } = initialization.parse(workerData);
+const db = await connect(app, options);
 const subscriptions = new Map<number, () => void>();
-port.on("message", async ({ seq, name, operation, args }: Command) => {
-  try {
-    if (operation === "subscribe") {
+async function execute(seq: number, cmd: Command) {
+  const control = db.$drift;
+  switch (cmd.op) {
+    case "status":
+      return control.status();
+    case "pending":
+      return control.pending();
+    case "conflicts":
+      return control.conflicts();
+    case "dismiss":
+      return control.dismiss(cmd.id);
+    case "close":
+      return control.close();
+    case "unsubscribe":
+      subscriptions.get(cmd.key)?.();
+      subscriptions.delete(cmd.key);
+      return;
+  }
+  const table = db[cmd.name];
+  if (!table) throw Error("Invalid collection");
+  switch (cmd.op) {
+    case "subscribe":
       subscriptions.set(
         seq,
-        db[name].subscribe((snapshot) => port.postMessage({ seq, snapshot })),
+        table.subscribe((snapshot) =>
+          port.postMessage({ kind: "snapshot", seq, snapshot }),
+        ),
       );
-      port.postMessage({ seq });
-    } else if (operation === "unsubscribe") {
-      const key = Number(args[0]);
-      subscriptions.get(key)?.();
-      subscriptions.delete(key);
-      port.postMessage({ seq });
-    } else {
-      const target = name === "$drift" ? db.$drift : db[name];
-      if (!Object.hasOwn(target, operation)) throw Error("Unknown operation");
-      const result = await Reflect.apply(
-        Reflect.get(target, operation),
-        target,
-        args,
-      );
-      port.postMessage({ seq, result });
-    }
+      return;
+    case "insert":
+      return table.insert(cmd.data);
+    case "create":
+      return table.create(cmd.id, cmd.data);
+    case "replace":
+      return table.replace(cmd.id, cmd.data);
+    case "compareAndSet":
+      return table.compareAndSet(cmd.id, cmd.version, cmd.data);
+    case "delete":
+      return table.delete(cmd.id);
+    case "get":
+      return table.get(cmd.id);
+    case "read":
+      return table.read(cmd.id);
+    case "all":
+      return table.all();
+  }
+}
+port.on("message", async (raw: unknown) => {
+  const { seq, command } = envelope.parse(raw);
+  try {
+    const result = await execute(seq, command);
+    port.postMessage({ kind: "result", seq, result });
   } catch (error) {
-    port.postMessage({ seq, error });
+    port.postMessage({
+      kind: "error",
+      seq,
+      message:
+        error instanceof Error ? error.message : "Worker operation failed",
+    });
   }
 });

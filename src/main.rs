@@ -218,7 +218,13 @@ async fn shutdown() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).expect("register SIGTERM");
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                eprintln!("SIGTERM registration failed: {error}");
+                return;
+            }
+        };
         tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
     }
     #[cfg(not(unix))]

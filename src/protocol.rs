@@ -20,7 +20,9 @@ pub struct Mutation {
     pub mutation: Uuid,
     pub collection: String,
     pub id: Uuid,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub base: Option<Uuid>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub data: Option<serde_json::Map<String, Value>>,
 }
 

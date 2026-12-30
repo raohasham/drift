@@ -207,6 +207,36 @@ try {
     },
   );
   await check(
+    "missing data never means delete and explicit tombstones cannot be reused",
+    async () => {
+      const first = write({ status: "sold" });
+      const remove = { ...write(null), base: first.mutation, id: first.id };
+      const invalid = { ...remove };
+      delete invalid.data;
+      const firstReply = await request([first]);
+      assert.equal((await request([invalid])).error, "invalid_request");
+      const cursor = firstReply.through;
+      const reuse = {
+        ...write({ status: "new" }),
+        id: first.id,
+        base: remove.mutation,
+      };
+      const result = await request([remove, reuse], {
+        cursor,
+        anchor: first.mutation,
+      });
+      assert.deepEqual(
+        result.events.map((e) => e.accepted),
+        [true, false],
+      );
+      const retry = await request([{ ...reuse, mutation: randomUUID() }], {
+        cursor: result.through,
+        anchor: reuse.mutation,
+      });
+      assert.equal(retry.events[0].accepted, false);
+    },
+  );
+  await check(
     "server SIGKILL, offline writes, recovery and device attribution",
     async () => {
       const db = await connect(cashier);
@@ -296,10 +326,14 @@ try {
       );
     },
   );
-  const tests = spawn(process.execPath, ["--test", "tests/drift.mjs"], {
-    stdio: "inherit",
-    env: { ...env, DRIFT_INTEGRATION: "1", DRIFT_TOKEN: token },
-  });
+  const tests = spawn(
+    process.execPath,
+    ["--test", "--test-concurrency=1", "tests/drift.mjs", "tests/races.mjs"],
+    {
+      stdio: "inherit",
+      env: { ...env, DRIFT_INTEGRATION: "1", DRIFT_TOKEN: token },
+    },
+  );
   assert.equal((await once(tests, "exit"))[0], 0);
 } finally {
   for (const db of clients) db.$drift.close();

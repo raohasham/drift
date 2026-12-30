@@ -62,6 +62,9 @@ await db.$drift.close();
 | Operation | Behavior |
 | --- | --- |
 | insert, replace, delete | Queue a new record, full replacement or tombstone. Drift manages UUIDs. |
+| create(id, data) | Claim a stable UUIDv4. A locally known ID, including a tombstone, is never reused. |
+| read(id) | Return a row and its current version together, or undefined if absent. |
+| compareAndSet(id, version, data) | Replace the version that was displayed. Use null to delete. Reject stale local versions before enqueueing. |
 | get, all | Read the current local snapshot. Prefer get(id) for a single record. |
 | subscribe(listener) | Receive the initial snapshot and subsequent full snapshots. Call the returned function to unsubscribe. |
 | $drift.status() | Read the connection state, error, feed cursor, pending count and conflict count. |
@@ -72,6 +75,27 @@ await db.$drift.close();
 Use `connectWorker` for latency-sensitive applications. It runs SQLite and replication on a dedicated worker. Its controls return promises, and the first subscription callback arrives asynchronously. Await close before reopening the file. Each worker consumes additional memory. The default `connect` uses synchronous SQLite on the calling thread, synchronous controls and immediate subscriptions. For this mode, `const stop = monitor(db)` with the exported `monitor` renders queue history and state on a terminal. Call stop before closing.
 
 Use plain JSON objects without a top-level id. Use integer minor units for money. The SDK limits each encoded mutation to 60,000 bytes, nesting to 32 levels and numeric magnitudes to the safe integer range. Use 1–64 ASCII letters, digits or underscores for collection names and avoid the reserved name then.
+
+## Prevent stale edits
+
+When displaying a record for editing, keep the version returned with it. If another edit has reached the same SQLite file, compareAndSet rejects the stale save without adding it to the queue. Refresh the record and ask the operator to reconcile the change. A disconnected terminal can still lose a race during replication. Review its conflicts before confirming a scarce resource or completing a financial workflow.
+
+```ts
+const displayed = await db.orders.read(orderId);
+if (displayed) {
+  const { id, total } = displayed.row;
+  await db.orders.compareAndSet(id, displayed.version, { total, table: "A8" });
+}
+```
+
+| Concurrent operations | Application pattern |
+| --- | --- |
+| Two desks booking one slot | Give both desks the same preassigned UUIDv4 for that slot. Use create and wait for the authoritative result before promising a booking. |
+| Duplicate form submission | Persist one UUIDv4 per intent. Retry create with that ID and inspect the existing row on a duplicate. Each insert generates a fresh ID. |
+| Inventory count corrections | Read the version with the count. Reconcile conflicting adjustments against the stock ledger. Offline writes alone cannot guarantee stock availability. |
+| Payment and void | Use version checks and separate payment-provider idempotency keys. A record conflict never reverses a charge. |
+
+Type parameters describe the expected application schema. Validate business fields at your own trust boundary. Drift enforces the transport and JSON shape. It cannot infer your business rules from TypeScript types.
 
 ## Verify
 

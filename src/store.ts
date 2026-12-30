@@ -1,7 +1,28 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { mutation, response, checkValue, type Write } from "./protocol.js";
+import { z } from "zod";
+import {
+  mutation,
+  sequence,
+  response,
+  checkValue,
+  type Write,
+} from "./protocol.js";
 
+const recordId = z.uuidv4().toLowerCase();
+const checkpoint = z.object({
+  cursor: sequence,
+  anchor: z.uuidv4().nullable(),
+});
+const counts = z.object({
+  cursor: sequence,
+  pending: z.int().nonnegative(),
+  conflicts: z.int().nonnegative(),
+});
+function decode(body: unknown): Write {
+  if (typeof body !== "string") throw Error("Invalid SQLite mutation body");
+  return mutation.parse(JSON.parse(body));
+}
 export class Store {
   private db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
@@ -44,7 +65,7 @@ export class Store {
           "INSERT OR IGNORE INTO meta(singleton,app,cursor) VALUES(1,?,?)",
         )
         .run(app, "0");
-      if (this.db.prepare("SELECT app FROM meta").get()?.app !== app)
+      if (this.db.prepare("SELECT app FROM meta").get()?.["app"] !== app)
         throw Error("SQLite file belongs to another app");
     } catch (error) {
       this.close();
@@ -70,11 +91,12 @@ export class Store {
       .prepare("SELECT body FROM visible WHERE collection=? ORDER BY id")
       .all(collection)
       .flatMap((row) => {
-        const write: Write = JSON.parse(String(row.body));
+        const write = decode(row["body"]);
         return write.data ? [{ ...write.data, id: write.id }] : [];
       });
   }
-  get(collection: string, record: string): Write | undefined {
+  get(collection: string, key: string): Write | undefined {
+    const record = recordId.parse(key);
     const row =
       this.prepare(
         "SELECT body FROM pending WHERE collection=? AND id=? ORDER BY position DESC LIMIT 1",
@@ -83,13 +105,23 @@ export class Store {
         collection,
         record,
       );
-    return row && JSON.parse(String(row.body));
+    return row && decode(row["body"]);
   }
-  enqueue(collection: string, key: string | undefined, data: object | null) {
+  enqueue(
+    collection: string,
+    key: string | undefined,
+    data: object | null,
+    expected?: string | null,
+  ) {
     return this.atomic(() => {
-      const record = key ?? randomUUID();
+      const record = key === undefined ? randomUUID() : recordId.parse(key);
       const head = key === undefined ? undefined : this.get(collection, record);
-      if (key !== undefined && !head?.data)
+      if (expected === null && head) throw Error("Record ID already used");
+      if (typeof expected === "string" && head?.mutation !== expected)
+        throw Error("Stale record version");
+      if (data !== null && ("id" in data || Array.isArray(data)))
+        throw TypeError("Expected a plain document without id");
+      if (key !== undefined && expected !== null && !head?.data)
         throw Error("Record does not exist");
       checkValue(data);
       const write = mutation.parse({
@@ -110,10 +142,9 @@ export class Store {
   }
 
   private checkpoint() {
-    return this.prepare("SELECT cursor,anchor FROM meta").get() as {
-      cursor: string;
-      anchor: string | null;
-    };
+    return checkpoint.parse(
+      this.prepare("SELECT cursor,anchor FROM meta").get(),
+    );
   }
   request(waitFor?: string) {
     const { cursor, anchor } = this.checkpoint();
@@ -123,10 +154,10 @@ export class Store {
       for (const row of this.prepare(
         "SELECT body FROM pending ORDER BY position LIMIT 32",
       ).iterate()) {
-        const body = String(row.body);
+        const body = String(row["body"]);
         bytes += Buffer.byteLength(body);
         if (bytes > 500000) break;
-        writes.push(JSON.parse(body));
+        writes.push(decode(body));
       }
     }
     return { cursor, anchor, writes };
@@ -156,15 +187,15 @@ export class Store {
           "DELETE FROM pending WHERE mutation=? RETURNING body,collection",
         ).get(key);
         if (own) {
-          changed.add(String(own.collection));
+          changed.add(String(own["collection"]));
           if (!accepted)
             this.prepare("INSERT INTO conflicts VALUES(?,?)").run(
               key,
-              own.body,
+              String(own["body"]),
             );
         }
         if (accepted && (write || own)) {
-          const head: Write = write ?? JSON.parse(String(own?.body));
+          const head: Write = write ?? decode(own?.["body"]);
           this.prepare("INSERT OR REPLACE INTO heads VALUES(?,?,?)").run(
             head.collection,
             head.id,
@@ -178,15 +209,17 @@ export class Store {
     });
   }
   status() {
-    return this.prepare(
-      "SELECT cursor,(SELECT count(*) FROM pending) pending,(SELECT count(*) FROM conflicts) conflicts FROM meta",
-    ).get() as { cursor: string; pending: number; conflicts: number };
+    return counts.parse(
+      this.prepare(
+        "SELECT cursor,(SELECT count(*) FROM pending) pending,(SELECT count(*) FROM conflicts) conflicts FROM meta",
+      ).get(),
+    );
   }
   conflicts(): Write[] {
     return this.db
       .prepare("SELECT body FROM conflicts ORDER BY rowid")
       .all()
-      .map((r) => JSON.parse(String(r.body)));
+      .map((r) => decode(r["body"]));
   }
   dismiss(key: string) {
     this.db.prepare("DELETE FROM conflicts WHERE mutation=?").run(key);

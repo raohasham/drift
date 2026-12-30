@@ -5,11 +5,11 @@
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test tests/drift.mjs tests/edge.mjs",
+    "test": "npm run build && node --test tests/drift.mjs tests/edge.mjs tests/races.mjs",
     "prepack": "npm run build",
-    "test:integration": "npm run build && cargo build --release --locked && node tests/suite.mjs",
+    "test:integration": "npm run build && cargo test --release --locked && cargo build --release --locked && node tests/suite.mjs",
     "load": "node scripts/load.mjs",
-    "check": "prettier --check src/*.ts scripts/*.mjs tests/*.mjs && cargo fmt --check && cargo clippy --locked -- -D warnings"
+    "check": "prettier --check src/*.ts scripts/*.mjs tests/*.mjs && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings"
   },
   "repository": {
     "type": "git",
