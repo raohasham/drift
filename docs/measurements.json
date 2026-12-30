@@ -1,0 +1,102 @@
+[
+  {
+    "revision": "2d1dfd4",
+    "workers": false,
+    "clients": 12,
+    "writes": 50,
+    "total": 600,
+    "verifiedCopies": 7200,
+    "queueMs": 1432.91,
+    "insertMs": {
+      "p50": 0.86,
+      "p95": 5.2,
+      "p99": 13.72,
+      "max": 105.51
+    },
+    "clientDrainMs": {
+      "p50": 7092.5,
+      "p95": 7173.4,
+      "p99": 7173.4,
+      "max": 7173.4
+    },
+    "convergenceMs": 7331,
+    "writesPerSecond": 81.84,
+    "loopP99Ms": 94.31,
+    "nodePeakMiB": 79.83
+  },
+  {
+    "revision": "a5ae160",
+    "workers": false,
+    "clients": 12,
+    "writes": 50,
+    "total": 600,
+    "verifiedCopies": 7200,
+    "queueMs": 1834.29,
+    "insertMs": {
+      "p50": 1.16,
+      "p95": 5.42,
+      "p99": 11.04,
+      "max": 55.16
+    },
+    "clientDrainMs": {
+      "p50": 648.58,
+      "p95": 840.24,
+      "p99": 840.24,
+      "max": 840.24
+    },
+    "convergenceMs": 898.33,
+    "writesPerSecond": 667.9,
+    "loopP99Ms": 110.76,
+    "nodePeakMiB": 73.63
+  },
+  {
+    "revision": "a5ae160",
+    "workers": false,
+    "clients": 32,
+    "writes": 100,
+    "total": 3200,
+    "verifiedCopies": 102400,
+    "queueMs": 6459.66,
+    "insertMs": {
+      "p50": 0.88,
+      "p95": 4.49,
+      "p99": 11.36,
+      "max": 219.32
+    },
+    "clientDrainMs": {
+      "p50": 12205.37,
+      "p95": 13040.28,
+      "p99": 13075.95,
+      "max": 13075.95
+    },
+    "convergenceMs": 13990.88,
+    "writesPerSecond": 228.72,
+    "loopP99Ms": 465.31,
+    "nodePeakMiB": 189.8
+  },
+  {
+    "revision": "a5ae160",
+    "workers": true,
+    "clients": 32,
+    "writes": 100,
+    "total": 3200,
+    "verifiedCopies": 102400,
+    "queueMs": 6471.54,
+    "insertMs": {
+      "p50": 0.82,
+      "p95": 4.73,
+      "p99": 11.45,
+      "max": 170.55
+    },
+    "clientDrainMs": {
+      "p50": 20731.1,
+      "p95": 21403.21,
+      "p99": 21403.22,
+      "max": 21403.22
+    },
+    "convergenceMs": 23512.35,
+    "writesPerSecond": 136.1,
+    "loopP99Ms": 96.53,
+    "nodePeakMiB": 1201.35
+  }
+]
