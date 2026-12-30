@@ -12,8 +12,13 @@ One sample per configuration on a shared Linux machine with a four-core CPU quot
 | a5ae160 inline | 12 × 50 | 7,200 | 0.90 s | 668 | 111 ms | 74 MiB |
 | a5ae160 inline | 32 × 100 | 102,400 | 13.99 s | 229 | 465 ms | 190 MiB |
 | a5ae160 workers | 32 × 100 | 102,400 | 23.51 s | 136 | 97 ms | 1,201 MiB |
+| 5bfd79b inline | 12 × 50 | 7,200 | 1.58 s | 380 | 263 ms | 75 MiB |
+| 5bfd79b inline | 32 × 100 | 102,400 | 13.93 s | 230 | 427 ms | 255 MiB |
+| 5bfd79b workers | 32 × 100 | 102,400 | 19.83 s | 161 | 84 ms | 1,482 MiB |
 
-Writes/s counts unique submitted orders divided by convergence time. Each client receives every order. The 32-client run therefore applies 102,400 record copies for 3,200 writes. The shared host was also used for a package check during the worker run. Treat the results as indicative. The sample size does not establish sustained throughput or a service objective.
+Revision 5bfd79b adds version checks, ID reuse protection and validation at the worker and SQLite boundaries. In its 32-client runs all 102,400 copies matched. The difference between the two 12-client samples illustrates why one local run should not be used as a capacity estimate.
+
+Writes/s counts unique submitted orders divided by convergence time. Each client receives every order. The 32-client run therefore applies 102,400 record copies for 3,200 writes. The shared host was also used for a package check during the a5ae160 worker run. Treat the results as indicative. The sample size does not establish sustained throughput or a service objective.
 
 Worker mode reduces stalls on the application thread while adding one Node isolate per terminal, startup time and message passing. The harness uses inline clients to seed offline files in both modes. It starts workers only for replay. RSS covers the Node process and its workers. PostgreSQL and Rust run separately.
 

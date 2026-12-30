@@ -98,5 +98,80 @@
     "writesPerSecond": 136.1,
     "loopP99Ms": 96.53,
     "nodePeakMiB": 1201.35
+  },
+  {
+    "revision": "5bfd79b",
+    "workers": false,
+    "clients": 12,
+    "writes": 50,
+    "total": 600,
+    "verifiedCopies": 7200,
+    "queueMs": 1772.4,
+    "insertMs": {
+      "p50": 1.46,
+      "p95": 4.98,
+      "p99": 11.16,
+      "max": 82.77
+    },
+    "clientDrainMs": {
+      "p50": 1070.73,
+      "p95": 1480.91,
+      "p99": 1480.91,
+      "max": 1480.91
+    },
+    "convergenceMs": 1578.63,
+    "writesPerSecond": 380.08,
+    "loopP99Ms": 262.54,
+    "nodePeakMiB": 74.66
+  },
+  {
+    "revision": "5bfd79b",
+    "workers": false,
+    "clients": 32,
+    "writes": 100,
+    "total": 3200,
+    "verifiedCopies": 102400,
+    "queueMs": 4995.13,
+    "insertMs": {
+      "p50": 0.75,
+      "p95": 3.63,
+      "p99": 6.62,
+      "max": 134.63
+    },
+    "clientDrainMs": {
+      "p50": 11396.95,
+      "p95": 12196.46,
+      "p99": 12250.06,
+      "max": 12250.06
+    },
+    "convergenceMs": 13934.82,
+    "writesPerSecond": 229.64,
+    "loopP99Ms": 427.29,
+    "nodePeakMiB": 254.91
+  },
+  {
+    "revision": "5bfd79b",
+    "workers": true,
+    "clients": 32,
+    "writes": 100,
+    "total": 3200,
+    "verifiedCopies": 102400,
+    "queueMs": 4721.41,
+    "insertMs": {
+      "p50": 0.76,
+      "p95": 3.15,
+      "p99": 6.94,
+      "max": 204.6
+    },
+    "clientDrainMs": {
+      "p50": 15641.32,
+      "p95": 16246.14,
+      "p99": 16320.64,
+      "max": 16320.64
+    },
+    "convergenceMs": 19826.72,
+    "writesPerSecond": 161.4,
+    "loopP99Ms": 84.08,
+    "nodePeakMiB": 1482
   }
 ]
