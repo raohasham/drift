@@ -1,6 +1,29 @@
-# Offline replay measurements
+# Performance and reliability
 
-This benchmark asks how long it takes a group of terminals to converge after reconnecting together. It measures the complete SDK and service path, including client startup, replication, SQLite commits and final content checks. The timer starts after offline writes have been queued. The load generator checks every expected record and field on every terminal and fails on any conflict or mismatch.
+## Subscription costs
+
+Run `npm run bench:subscriptions` after building the SDK. The harness seeds a real local SQLite file with queued documents. It updates a single document 25 times per mode, discards five warmups and measures the remaining 20 updates. One listener counts calls. The filtered query matches 5% of documents. It does not measure the initial query, index build or rendering a UI.
+
+| Documents | Original snapshot median | v0.3 snapshot median | v0.3 change median | v0.3 filtered snapshot median |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 4.877 ms | 2.526 ms | 0.579 ms | 1.659 ms |
+| 1000 | 10.099 ms | 0.639 ms | 0.629 ms | 0.478 ms |
+| 5000 | 46.346 ms | 0.799 ms | 0.638 ms | 0.504 ms |
+| 10000 | 105.551 ms | 0.837 ms | 1.269 ms | 1.648 ms |
+
+These are small samples from one shared Linux machine. Filesystem latency varied between samples. Incremental listeners avoid full-array copies, while snapshot listeners still pay for a shallow copy. [Raw results](local-benchmarks.json) include the no-listener runs and p95.
+
+## Sustained reliability
+
+Use the disposable service setup below and run `npm run soak -- 3600 6` for one hour with six clients. The harness rotates an offline client through the group, reopens its database, checks individual receipts and periodically compares all visible rows against an independent model. A rolling window of documents exercises inserts, conditional replacements and deletions. Historical receipts continue accumulating.
+
+A short local run completed 226 disconnect and restart cycles in 186 seconds with six clients, 3,948 accepted writes and 16,200 verified row copies. Peak Node RSS was 132.46 MiB. A multi-hour deployment soak remains necessary for capacity planning.
+
+## Historical replay comparison
+
+The following runs predate the v0.3 receipt, scope and snapshot changes.
+
+This benchmark asks how long it takes a group of clients to converge after reconnecting together. It measures the complete SDK and service path, including client startup, replication, SQLite commits and final content checks. The timer starts after offline writes have been queued. The load generator checks every expected record and field on every client and fails on any conflict or mismatch.
 
 ## Local measurements
 
@@ -20,7 +43,7 @@ Revision 5bfd79b adds version checks, ID reuse protection and validation at the 
 
 Writes/s counts unique submitted orders divided by convergence time. Each client receives every order. The 32-client run therefore applies 102,400 record copies for 3,200 writes. The shared host was also used for a package check during the a5ae160 worker run. Treat the results as indicative. The sample size does not establish sustained throughput or a service objective.
 
-Worker mode reduces stalls on the application thread while adding one Node isolate per terminal, startup time and message passing. The harness uses inline clients to seed offline files in both modes. It starts workers only for replay. RSS covers the Node process and its workers. PostgreSQL and Rust run separately.
+Worker mode reduces stalls on the application thread while adding one Node isolate per client, startup time and message passing. The harness uses inline clients to seed offline files in both modes. It starts workers only for replay. RSS covers the Node process and its workers. PostgreSQL and Rust run separately.
 
 ## Reproduce
 

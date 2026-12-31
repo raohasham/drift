@@ -17,12 +17,15 @@ const app = "test-" + randomUUID();
 const token = randomBytes(32).toString("hex");
 const reader = randomBytes(32).toString("hex");
 const cashier = randomBytes(32).toString("hex");
+const limited = randomBytes(32).toString("hex");
 const devices = [
+  ["limited", limited, []],
   ["writer", token, ["*"]],
   ["reader", reader, []],
   ["cashier", cashier, ["orders"]],
 ].map(([name, key, write]) => ({
   name,
+  read: name === "limited" ? ["tasks"] : ["*"],
   sha256: createHash("sha256").update(key).digest("hex"),
   write,
 }));
@@ -72,9 +75,9 @@ async function connect(key = token, file = ":memory:", endpoint = url) {
   clients.push(db);
   return db;
 }
-async function request(writes, extra = {}) {
-  const ws = new WebSocket(url + "/v2/" + app, {
-    headers: { authorization: "Bearer " + token },
+async function request(writes, extra = {}, key = token) {
+  const ws = new WebSocket(url + "/v3/" + app, {
+    headers: { authorization: "Bearer " + key },
   });
   try {
     await once(ws, "open");
@@ -120,19 +123,17 @@ try {
     );
   });
   await check(
-    "invalid token and forbidden collection preserve the local queue",
+    "invalid credentials keep the queue intact and denied writes are isolated",
     async () => {
-      for (const [key, reason] of [
-        ["x".repeat(32), "HTTP 401"],
-        [reader, "write_forbidden"],
-        [cashier, "write_forbidden"],
-      ]) {
-        const db = await connect(key);
-        await db.inventory.insert({ quantity: 10 });
-        await wait(() => db.$drift.status().state === "blocked");
-        assert.equal(db.$drift.status().error, reason);
-        assert.equal(db.$drift.status().pending, 1);
-      }
+      const invalid = await connect("x".repeat(32));
+      await invalid.tasks.insert({ title: "draft" });
+      await wait(() => invalid.$drift.status().state === "blocked");
+      assert.equal(invalid.$drift.status().error, "HTTP 401");
+      assert.equal(invalid.$drift.status().pending, 1);
+      const readOnly = await connect(reader);
+      const local = await readOnly.tasks.insert({ title: "restricted" });
+      assert.equal((await local.confirmed()).reason, "write_forbidden");
+      assert.equal(readOnly.$drift.status().pending, 0);
       assert.deepEqual((await request([])).events, []);
     },
   );
@@ -324,6 +325,124 @@ try {
         ).rowCount,
         1,
       );
+    },
+  );
+  await check(
+    "mixed batch isolates denied chains and confirms unrelated writes across restart",
+    async () => {
+      const file = root + "/mixed.sqlite";
+      const offline = await connect(cashier, file, "");
+      const denied = await offline.inventory.insert({ count: 2 });
+      const valid = await offline.orders.insert({ total: 25 });
+      const dependent = await offline.inventory.replace(denied.id, {
+        count: 3,
+      });
+      assert.equal((await valid.confirmed(5)).status, "timeout");
+      offline.$drift.close();
+      const db = await connect(cashier, file);
+      const [first, second, third] = await Promise.all(
+        [denied, valid, dependent].map((r) => db.$drift.confirm(r.mutationId)),
+      );
+      assert.equal(first.reason, "write_forbidden");
+      assert.equal(second.status, "accepted");
+      assert.equal(third.reason, "dependency_rejected");
+      assert.equal(db.$drift.status().pending, 0);
+      assert.equal(await db.inventory.get(denied.id), undefined);
+      const later = await db.orders.replace(valid.id, { total: 26 });
+      assert.equal((await later.confirmed()).status, "accepted");
+      db.$drift.close();
+      const reopened = await connect(cashier, file, "");
+      assert.deepEqual(await reopened.$drift.confirm(valid.mutationId), second);
+      assert.equal(reopened.$drift.rejected().length, 2);
+      reopened.$drift.dismiss(denied.mutationId);
+      assert.equal(reopened.$drift.rejected().length, 1);
+    },
+  );
+  await check(
+    "confirmed receipts track competing claims, including worker rejection",
+    async () => {
+      const id = randomUUID();
+      const first = await connect();
+      const winner = await first.claims.create(id, { value: 1 });
+      const accepted = await winner.confirmed();
+      assert.equal(accepted.status, "accepted");
+      const worker = await drift.connectWorker(app, {
+        url,
+        file: ":memory:",
+        token,
+      });
+      try {
+        const loser = await worker.claims.create(id, { value: 2 });
+        const outcome = await loser.confirmed();
+        assert.equal(outcome.status, "rejected");
+        assert.equal(outcome.reason, "conflict");
+        assert.equal((await worker.claims.get(id)).value, 1);
+      } finally {
+        await worker.$drift.close();
+      }
+    },
+  );
+  await check(
+    "read grants constrain snapshot and incremental traffic, including concurrent writes",
+    async () => {
+      const db = await connect();
+      const secret = await db.privateNotes.insert({ value: "private" });
+      const task = await db.tasks.insert({ title: "before" });
+      const writes = [];
+      for (let i = 0; i < 80; i++)
+        writes.push(await db.tasks.replace(task.id, { title: String(i) }));
+      for (let i = 0; i < 70; i++)
+        writes.push(await db.tasks.insert({ title: String(i) }));
+      assert.equal((await writes.at(-1).confirmed()).status, "accepted");
+      const snapshot = await request([], { snapshot: "0" }, limited);
+      assert.equal(snapshot.more, true);
+      assert.equal(snapshot.events.length, 64);
+      assert.ok(snapshot.events.every((e) => e.write?.collection === "tasks"));
+      assert.equal(
+        (await request([], { collections: ["privateNotes"] }, limited)).error,
+        "read_forbidden",
+      );
+      const change = await db.tasks.replace(task.id, { title: "after" });
+      assert.equal((await change.confirmed()).status, "accepted");
+      const end = snapshot.events.at(-1);
+      const last = await request(
+        [],
+        { snapshot: snapshot.snapshot, cursor: end.seq, anchor: end.mutation },
+        limited,
+      );
+      assert.equal(last.events.length, 7);
+      const merged = [...snapshot.events, ...last.events];
+      assert.equal(
+        merged.find((e) => e.write.id === task.id).write.data.title,
+        "79",
+      );
+      const tip = merged.at(-1);
+      const tail = await request(
+        [],
+        { cursor: tip.seq, anchor: tip.mutation },
+        limited,
+      );
+      assert.equal(tail.events.length, 1);
+      assert.equal(tail.events[0].write.data.title, "after");
+      const replica = await connect(limited);
+      await wait(
+        async () => (await replica.tasks.get(task.id))?.title === "after",
+      );
+      assert.equal(await replica.privateNotes.get(secret.id), undefined);
+      const file = root + "/scope.sqlite";
+      const narrow = await drift.connect(app, {
+        file,
+        url,
+        token,
+        collections: ["tasks"],
+      });
+      clients.push(narrow);
+      await wait(async () => (await narrow.tasks.all()).length === 71);
+      assert.equal(await narrow.privateNotes.get(secret.id), undefined);
+      narrow.$drift.close();
+      const mismatch = await connect(token, file);
+      await wait(() => mismatch.$drift.status().state === "blocked");
+      assert.equal(mismatch.$drift.status().error, "scope_mismatch");
     },
   );
   const tests = spawn(

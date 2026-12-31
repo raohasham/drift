@@ -136,13 +136,15 @@ impl Repository {
         device: &str,
         req: Request,
         cursor: i64,
+        selection: Option<Vec<String>>,
+        scope: String,
     ) -> Result<(Response, bool)> {
         let mut conn = self.pool.get().await?;
         if cursor > 0 {
             let anchor = conn
                 .query_opt(
-                    "SELECT mutation FROM drift_events WHERE app=$1 AND seq=$2",
-                    &[&self.app, &cursor],
+                    "SELECT mutation FROM drift_events WHERE app=$1 AND seq=$2 AND ($3::text[] IS NULL OR collection=ANY($3))",
+                    &[&self.app, &cursor,&selection],
                 )
                 .await?;
             let found = anchor.map(|r| r.try_get::<_, Uuid>(0)).transpose()?;
@@ -150,6 +152,19 @@ impl Repository {
                 return Err(Reject::History.into());
             }
         }
+        let snapshot = if let Some(fence) = req.snapshot {
+            ensure!(req.writes.is_empty(), Reject::Invalid);
+            let end = fence.parse::<i64>().map_err(|_| Reject::Invalid)?;
+            ensure!(end >= cursor, Reject::Invalid);
+            if end == 0 {
+                let row=conn.query_one("SELECT COALESCE(max(seq),0) FROM drift_events WHERE app=$1 AND accepted AND ($2::text[] IS NULL OR collection=ANY($2))",&[&self.app,&selection]).await?;
+                Some(row.try_get::<_, i64>(0)?)
+            } else {
+                Some(end)
+            }
+        } else {
+            None
+        };
         let mut through = None;
         let mut changed = false;
         if !req.writes.is_empty() {
@@ -160,13 +175,21 @@ impl Repository {
             through = Some(seq.to_string());
             changed = inserted;
         }
-        let rows = conn
-            .query(
-                "SELECT seq,mutation,accepted,payload FROM drift_events
-             WHERE app=$1 AND seq>$2 ORDER BY seq LIMIT $3",
-                &[&self.app, &cursor, &(PAGE + 1)],
+        let rows = if let Some(end) = snapshot {
+            conn.query(
+                include_str!("snapshot.sql"),
+                &[&self.app, &cursor, &end, &selection, &(PAGE + 1)],
             )
-            .await?;
+            .await?
+        } else {
+            conn.query(
+                "SELECT seq,mutation,accepted,payload FROM drift_events
+                 WHERE app=$1 AND seq>$2 AND ($3::text[] IS NULL OR collection=ANY($3))
+                 ORDER BY seq LIMIT $4",
+                &[&self.app, &cursor, &selection, &(PAGE + 1)],
+            )
+            .await?
+        };
         let limit = usize::try_from(PAGE)?;
         let more = rows.len() > limit;
         let mut events = Vec::with_capacity(rows.len());
@@ -188,6 +211,8 @@ impl Repository {
         Ok((
             Response {
                 events,
+                scope,
+                snapshot: snapshot.map(|s| s.to_string()),
                 through,
                 more,
             },

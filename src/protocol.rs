@@ -1,4 +1,4 @@
-use crate::auth::{Device, valid_name};
+use crate::auth::valid_name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -10,6 +10,9 @@ pub const MAX_FRAME: usize = 524288;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub cursor: String,
+    pub collections: Option<Vec<String>>,
+    pub scope: Option<String>,
+    pub snapshot: Option<String>,
     pub anchor: Option<Uuid>,
     pub writes: Vec<Mutation>,
 }
@@ -39,6 +42,9 @@ pub struct Response {
     pub events: Vec<Event>,
     pub through: Option<String>,
     pub more: bool,
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 impl std::fmt::Display for Reject {
@@ -50,7 +56,8 @@ impl std::error::Error for Reject {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reject {
     Invalid,
-    Forbidden,
+    Scope,
+    Read,
     History,
     Collision,
 }
@@ -59,7 +66,8 @@ impl Reject {
     pub fn code(self) -> &'static str {
         match self {
             Self::Invalid => "invalid_request",
-            Self::Forbidden => "write_forbidden",
+            Self::Scope => "scope_mismatch",
+            Self::Read => "read_forbidden",
             Self::History => "history_mismatch",
             Self::Collision => "mutation_collision",
         }
@@ -81,16 +89,13 @@ fn valid_json(value: &Value, depth: usize) -> bool {
 }
 
 impl Request {
-    pub fn validate(&self, device: &Device) -> Result<i64, Reject> {
+    pub fn validate(&self) -> Result<i64, Reject> {
         let cursor = self.cursor.parse::<i64>().map_err(|_| Reject::Invalid)?;
         if cursor < 0 || (cursor == 0 && self.anchor.is_some()) || self.writes.len() > 32 {
             return Err(Reject::Invalid);
         }
         let mut ids = std::collections::HashSet::new();
         for m in &self.writes {
-            if !device.permits(&m.collection) {
-                return Err(Reject::Forbidden);
-            }
             if !ids.insert(m.mutation)
                 || !valid_name(&m.collection)
                 || m.collection == "then"

@@ -53,9 +53,38 @@ async fn send(socket: &mut WebSocket, body: String) -> Result<()> {
 impl Service {
     async fn process(&self, device: &auth::Device, body: &str) -> Result<String> {
         let req: Request = serde_json::from_str(body).map_err(|_| Reject::Invalid)?;
-        let cursor = req.validate(device)?;
-        let (response, changed) =
-            timeout(IO_TIMEOUT, self.repo.exchange(&device.name, req, cursor)).await??;
+        let cursor = req.validate()?;
+        let scope = device
+            .scope(req.collections.as_deref())
+            .ok_or(Reject::Read)?;
+        let identity = scope.join(",");
+        ensure!(
+            !req.scope.as_ref().is_some_and(|prior| prior != &identity),
+            Reject::Scope
+        );
+        let denied: Vec<_> = req
+            .writes
+            .iter()
+            .filter(|m| {
+                !device.permits(&m.collection)
+                    || !scope.iter().any(|s| s == "*" || s == &m.collection)
+            })
+            .map(|m| m.mutation)
+            .collect();
+        if !denied.is_empty() {
+            return Ok(serde_json::json!({"error":"write_forbidden","denied":denied}).to_string());
+        }
+        let selection = if scope.iter().any(|s| s == "*") {
+            None
+        } else {
+            Some(scope)
+        };
+        let (response, changed) = timeout(
+            IO_TIMEOUT,
+            self.repo
+                .exchange(&device.name, req, cursor, selection, identity),
+        )
+        .await??;
         if changed {
             self.changes.send_replace(());
         }
@@ -256,7 +285,7 @@ async fn main() -> Result<()> {
         failures: AtomicU64::new(0),
     });
     let router = Router::new()
-        .route("/v2/{app}", get(connect))
+        .route("/v3/{app}", get(connect))
         .route("/livez", get(|| async { StatusCode::OK }))
         .route("/readyz", get(ready))
         .route("/metrics", get(metrics))

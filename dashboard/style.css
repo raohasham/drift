@@ -1,0 +1,184 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f3f6f8;
+  color: #182d38;
+  font:
+    15px system-ui,
+    sans-serif;
+}
+header {
+  background: #102836;
+  color: #c5d3db;
+}
+main,
+nav {
+  width: min(1120px, 92%);
+  margin: auto;
+}
+nav,
+.heading,
+.legend,
+strong {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+nav {
+  height: 74px;
+}
+strong {
+  color: white;
+  font-size: 24px;
+  gap: 9px;
+}
+svg {
+  color: #50e2c2;
+}
+button,
+input,
+select {
+  border: 1px solid #cbd7dc;
+  background: white;
+  border-radius: 7px;
+  padding: 9px 12px;
+  font: inherit;
+  color: inherit;
+  max-width: 100%;
+}
+button,
+select {
+  cursor: pointer;
+}
+button {
+  background: #203d4b;
+  border-color: #4d6976;
+  margin-left: auto;
+  color: white;
+}
+.heading,
+.legend {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+main {
+  padding: 36px 0;
+}
+h1,
+h2 {
+  margin: 0;
+  letter-spacing: -0.035em;
+}
+h1 {
+  font-size: 32px;
+}
+h2 {
+  font-size: 19px;
+}
+#state {
+  padding: 6px 13px;
+  background: #e4ebf1;
+  border-radius: 20px;
+  text-transform: capitalize;
+}
+#state[data-state="online"] {
+  background: #cdf6eb;
+  color: #00604f;
+}
+#state[data-state="blocked"],
+#notice {
+  color: #9a3105;
+  background: #ffecd9;
+}
+#notice {
+  padding: 12px;
+}
+section {
+  background: white;
+  border: 1px solid #dce5e9;
+  padding: 22px;
+  border-radius: 12px;
+  margin: 20px 0;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 0;
+  overflow: hidden;
+  color: #4e6572;
+}
+.stats div {
+  padding: 22px;
+  border-right: 1px solid #e2e9ed;
+  min-width: 0;
+}
+b {
+  color: #142f3c;
+  display: block;
+  margin-top: 6px;
+  font-size: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#cursor {
+  font-size: 21px;
+  padding-top: 7px;
+}
+canvas {
+  width: 100%;
+  height: 185px;
+  display: block;
+  margin-top: 12px;
+}
+.legend,
+footer,
+#empty {
+  color: #526b78;
+  font-size: 13px;
+}
+.scroll {
+  overflow: auto;
+}
+table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+  margin-top: 18px;
+  white-space: nowrap;
+}
+th,
+td {
+  padding: 12px 14px;
+  border-bottom: 1px solid #e4eaef;
+}
+th {
+  font-size: 13px;
+  background: #f4f7f9;
+  color: #526674;
+}
+td {
+  font:
+    13px ui-monospace,
+    monospace;
+}
+#empty {
+  text-align: center;
+  padding: 18px;
+}
+@media (max-width: 680px) {
+  .stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  nav span {
+    display: none;
+  }
+  section {
+    padding: 16px;
+  }
+  h1 {
+    font-size: 25px;
+  }
+}

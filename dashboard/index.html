@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Drift · Sync inspector</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <strong
+          ><svg viewBox="0 0 30 30" width="30" height="30" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M0 9 20 1l10 5-20 8Zm0 7 10 5 20-8V9l-20 8-10-5Zm0 7 10 5 20-8v-4l-20 8-10-5Z"
+            /></svg
+          >Drift</strong
+        ><span>Sync inspector</span><button id="pause">Pause updates</button>
+      </nav>
+    </header>
+    <main>
+      <div class="heading">
+        <h1>Replication</h1>
+        <span id="state" role="status">Connecting</span>
+      </div>
+      <p id="notice" role="alert" hidden></p>
+      <section class="stats">
+        <div>Pending<b id="pending">–</b></div>
+        <div>Conflicts<b id="conflicts">–</b></div>
+        <div>Rejected<b id="rejected">–</b></div>
+        <div>Cursor<b id="cursor">–</b></div>
+      </section>
+      <section>
+        <div class="heading">
+          <h2>Queue depth</h2>
+          <select id="window" aria-label="History length">
+            <option value="60">60 samples</option>
+            <option value="180">180 samples</option>
+            <option value="600">600 samples</option>
+          </select>
+        </div>
+        <canvas id="chart" aria-label="Recent pending writes"></canvas>
+        <div class="legend">
+          <span id="peak"></span><span id="updated"></span>
+        </div>
+      </section>
+      <section>
+        <div class="heading">
+          <h2>Next batch</h2>
+          <input
+            type="search"
+            id="filter"
+            aria-label="Filter queue"
+            placeholder="Filter by collection or ID"
+          />
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Collection</th>
+                <th>Operation</th>
+                <th>Record ID</th>
+                <th>Mutation ID</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="empty">Waiting for data</p>
+      </section>
+      <footer>Local client · Read only · Document contents hidden</footer>
+    </main>
+  </body>
+</html>

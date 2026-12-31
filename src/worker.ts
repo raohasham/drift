@@ -10,6 +10,10 @@ const subscriptions = new Map<number, () => void>();
 async function execute(seq: number, cmd: Command) {
   const control = db.$drift;
   switch (cmd.op) {
+    case "confirm":
+      return control.confirm(cmd.id, cmd.timeoutMs);
+    case "rejected":
+      return control.rejected();
     case "status":
       return control.status();
     case "pending":
@@ -28,30 +32,50 @@ async function execute(seq: number, cmd: Command) {
   const table = db[cmd.name];
   if (!table) throw Error("Invalid collection");
   switch (cmd.op) {
+    case "page":
+      return table.where(cmd.where).page(cmd.options);
+    case "onChange":
+      subscriptions.set(
+        seq,
+        table
+          .where(cmd.where)
+          .onChange((change) =>
+            port.postMessage({ kind: "change", seq, change }),
+          ),
+      );
+      return;
     case "subscribe":
       subscriptions.set(
         seq,
-        table.subscribe((snapshot) =>
-          port.postMessage({ kind: "snapshot", seq, snapshot }),
-        ),
+        table
+          .where(cmd.where)
+          .subscribe((snapshot) =>
+            port.postMessage({ kind: "snapshot", seq, snapshot }),
+          ),
       );
       return;
     case "insert":
-      return table.insert(cmd.data);
+      return table
+        .insert(cmd.data)
+        .then((value) => ({ value, mutationId: value.mutationId }));
     case "create":
-      return table.create(cmd.id, cmd.data);
+      return table
+        .create(cmd.id, cmd.data)
+        .then((value) => ({ value, mutationId: value.mutationId }));
     case "replace":
-      return table.replace(cmd.id, cmd.data);
+      return table.replace(cmd.id, cmd.data).then((value) => value.mutationId);
     case "compareAndSet":
-      return table.compareAndSet(cmd.id, cmd.version, cmd.data);
+      return table
+        .compareAndSet(cmd.id, cmd.version, cmd.data)
+        .then((value) => value.mutationId);
     case "delete":
-      return table.delete(cmd.id);
+      return table.delete(cmd.id).then((value) => value.mutationId);
     case "get":
       return table.get(cmd.id);
     case "read":
       return table.read(cmd.id);
     case "all":
-      return table.all();
+      return table.where(cmd.where).all();
   }
 }
 port.on("message", async (raw: unknown) => {

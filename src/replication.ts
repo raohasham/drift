@@ -1,3 +1,5 @@
+import type { Delta } from "./query.js";
+import { z } from "zod";
 import type { Status } from "./api.js";
 import WebSocket from "ws";
 import type { Store } from "./store.js";
@@ -6,6 +8,11 @@ export class Replication {
   private socket?: WebSocket;
   private timer?: NodeJS.Timeout;
   private busy = false;
+  private single = false;
+  private sent: string[] = [];
+  private denied: string[] = [];
+  private snapshot: string | undefined;
+  private initialized = false;
   private dirty = false;
   private retries = 0;
   private closed = false;
@@ -16,7 +23,8 @@ export class Replication {
     private store: Store,
     private url: string,
     private token: string,
-    private notify: (names: Set<string>) => void,
+    private notify: (changes: Delta[]) => void,
+    private collections?: string[],
   ) {
     this.open();
   }
@@ -59,8 +67,36 @@ export class Replication {
         const page = JSON.parse(raw.toString());
         if (page === null) return this.sync();
         if (!this.busy) throw Error("Unexpected response");
+        if (page?.error === "write_forbidden" && this.sent.length) {
+          const denied = z
+            .array(z.uuidv4())
+            .min(1)
+            .optional()
+            .parse(page.denied);
+          const ids = denied ?? (this.sent.length === 1 ? this.sent : []);
+          if (ids.some((id) => !this.sent.includes(id)))
+            throw Error("Invalid rejected mutation");
+          this.denied = ids;
+          this.single = !denied;
+          this.busy = false;
+          clearTimeout(this.timer);
+          this.retries = 0;
+
+          this.sync();
+          return;
+        }
         if (typeof page?.error === "string") return this.block(page.error);
-        const { changed, more, through } = this.store.apply(page, this.through);
+        const { changed, more, through, snapshot } = this.store.apply(
+          page,
+          this.through,
+        );
+        if (!more && this.denied.length) {
+          changed.push(...this.store.reject(this.denied));
+          this.denied = [];
+        }
+        const finishing = this.snapshot !== undefined || snapshot !== undefined;
+        this.snapshot = more ? snapshot : undefined;
+        this.initialized = true;
         if (through) this.through = through;
         if (
           this.through &&
@@ -72,7 +108,8 @@ export class Replication {
         this.state = "online";
         this.error = undefined;
         this.retries = 0;
-        if (this.dirty || more || this.store.status().pending) this.sync();
+        if (this.dirty || more || finishing || this.store.status().pending)
+          this.sync();
         else this.timer = setTimeout(() => this.sync(), 10000);
         this.notify(changed);
       } catch (error) {
@@ -96,7 +133,25 @@ export class Replication {
     this.dirty = false;
     this.timer = setTimeout(() => socket.terminate(), 15000);
     try {
-      socket.send(JSON.stringify(this.store.request(this.through)));
+      const req = this.store.request(this.through, this.single);
+      if (this.snapshot !== undefined || this.denied.length) req.writes = [];
+      this.sent = req.writes.map((w) => w.mutation);
+      const snapshot =
+        this.snapshot ??
+        (!this.denied.length &&
+        !this.initialized &&
+        req.cursor === "0" &&
+        !this.sent.length
+          ? "0"
+          : undefined);
+      socket.send(
+        JSON.stringify({
+          ...req,
+          scope: this.store.scope(),
+          collections: this.collections,
+          snapshot,
+        }),
+      );
     } catch {
       this.block("Failed to read mutation queue");
     }

@@ -23,6 +23,8 @@ export const response = z.strictObject({
     .max(64),
   more: z.boolean(),
   through: sequence.nullable(),
+  snapshot: sequence.optional(),
+  scope: z.string().optional(),
 });
 
 export function checkValue(input: unknown): void {

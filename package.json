@@ -1,15 +1,18 @@
 {
   "name": "@raohasham/drift",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Offline SQLite collections with PostgreSQL replication",
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test tests/drift.mjs tests/edge.mjs tests/races.mjs",
+    "test": "npm run build && node --test tests/drift.mjs tests/edge.mjs tests/races.mjs tests/features.mjs",
     "prepack": "npm run build",
     "test:integration": "npm run build && cargo test --release --locked && cargo build --release --locked && node tests/suite.mjs",
     "load": "node scripts/load.mjs",
-    "check": "prettier --check src/*.ts scripts/*.mjs tests/*.mjs && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings"
+    "check": "prettier --check src/*.ts scripts/*.mjs tests/*.mjs dashboard/* && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings",
+    "dev": "node scripts/dev.mjs && docker compose up --build",
+    "soak": "node scripts/soak.mjs",
+    "bench:subscriptions": "node scripts/subscriptions.mjs"
   },
   "repository": {
     "type": "git",
@@ -35,7 +38,8 @@
   },
   "types": "./dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "dashboard"
   ],
   "engines": {
     "node": ">=24"

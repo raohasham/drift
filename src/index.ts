@@ -1,3 +1,9 @@
+import { withHandle } from "./results.js";
+import { Subscriptions, filter, type Filter } from "./query.js";
+import type { Query, Row } from "./api.js";
+export type { Receipt, Handle } from "./results.js";
+export type { Change, Page, Query, Criteria } from "./api.js";
+export type { PageOptions } from "./query.js";
 import { z } from "zod";
 import { connectWorker } from "./worker-client.js";
 import { Store } from "./store.js";
@@ -34,7 +40,7 @@ function endpoint(app: string, options: Options) {
     !(parsed.protocol === "wss:" || (parsed.protocol === "ws:" && local))
   )
     throw Error("Use a secure WebSocket endpoint and a valid token");
-  return { url: url.replace(/\/$/, "") + "/v2/" + app, token };
+  return { url: url.replace(/\/$/, "") + "/v3/" + app, token };
 }
 
 export async function connect<S extends Schema = Record<string, Document>>(
@@ -44,52 +50,63 @@ export async function connect<S extends Schema = Record<string, Document>>(
   const settings = connectionOptions.parse(options);
   const remote = endpoint(app, settings);
   const store = new Store(settings.file ?? app + ".sqlite", app);
-  const listeners = new Map<string, Set<() => void>>();
-  const dirty = new Set<string>();
-  let notifying = false;
-  function notify(names: Set<string>) {
-    for (const name of names) dirty.add(name);
-    if (notifying) return;
-    notifying = true;
-    try {
-      while (dirty.size) {
-        const batch = Array.from(dirty);
-        dirty.clear();
-        for (const name of batch) {
-          const set = listeners.get(name);
-          if (!set) continue;
-          for (const emit of [...set]) {
-            if (!set.has(emit)) continue;
-            try {
-              emit();
-            } catch (error) {
-              process.emitWarning(String(error));
-            }
-          }
-        }
-      }
-    } finally {
-      notifying = false;
-    }
-  }
+  const subscriptions = new Subscriptions();
+  const confirm = (id: string, timeoutMs?: number) =>
+    store.confirmations.wait(id, timeoutMs);
   let link: Replication | undefined;
   try {
-    if (remote) link = new Replication(store, remote.url, remote.token, notify);
+    if (remote)
+      link = new Replication(
+        store,
+        remote.url,
+        remote.token,
+        subscriptions.notify,
+        settings.collections,
+      );
   } catch (error) {
     store.close();
     throw error;
   }
 
   function collection(name: string): Collection<Document> {
+    function query(where: Filter): Query<Document> {
+      return {
+        async all() {
+          return store.rows(name, where);
+        },
+        async page(options = {}) {
+          const rows = store.rows(name, where, options);
+          const more = rows.length > (options.limit ?? 50);
+          if (more) rows.pop();
+          return { rows, next: more ? (rows.at(-1)?.id ?? null) : null };
+        },
+        subscribe(listener) {
+          return subscriptions.subscribe(
+            name,
+            where,
+            store.rows(name, where),
+            listener,
+          );
+        },
+        onChange(listener) {
+          return subscriptions.onChange(name, where, listener);
+        },
+      };
+    }
     function save(
       key: string | undefined,
       data: Document | null,
       expected?: string | null,
     ) {
+      const before = key ? store.get(name, key) : undefined;
       const write = store.enqueue(name, key, data, expected);
       link?.sync();
-      notify(new Set([name]));
-      return { ...write.data, id: write.id };
+      subscriptions.notify([{ name, id: write.id, before, after: write }]);
+      return withHandle<Row<Document>>(
+        { ...write.data, id: write.id },
+        write.mutation,
+        confirm,
+      );
     }
     function read(id: string) {
       const write = store.get(name, id);
@@ -97,6 +114,10 @@ export async function connect<S extends Schema = Record<string, Document>>(
       return { row: { ...write.data, id: write.id }, version: write.mutation };
     }
     return {
+      ...query({}),
+      where(fields) {
+        return query(filter.parse(fields));
+      },
       async insert(data) {
         if (!data) throw TypeError("Expected document");
         return save(undefined, data);
@@ -107,42 +128,22 @@ export async function connect<S extends Schema = Record<string, Document>>(
       },
       async replace(id, data) {
         if (!id || !data) throw TypeError("Expected ID and document");
-        save(id, data);
+        return save(id, data);
       },
       async delete(id) {
         if (!id) throw TypeError("Expected ID");
-        save(id, null);
+        return save(id, null);
       },
       async compareAndSet(id, version, data) {
         if (!id || data === undefined)
           throw TypeError("Expected ID and document or null");
-        save(id, data, z.uuidv4().parse(version));
+        return save(id, data, z.uuidv4().parse(version));
       },
       async get(id) {
         return read(id)?.row;
       },
       async read(id) {
         return read(id);
-      },
-      async all() {
-        return store.rows(name);
-      },
-      subscribe(listener) {
-        const set = listeners.get(name) ?? new Set<() => void>();
-        listeners.set(name, set);
-        const emit = () => listener(store.rows(name));
-        set.add(emit);
-        const stop = () => {
-          set.delete(emit);
-          if (!set.size && listeners.get(name) === set) listeners.delete(name);
-        };
-        try {
-          emit();
-        } catch (error) {
-          stop();
-          throw error;
-        }
-        return stop;
       },
     };
   }
@@ -153,6 +154,8 @@ export async function connect<S extends Schema = Record<string, Document>>(
       state: link?.state ?? "local",
       error: link?.error,
     }),
+    confirm,
+    rejected: () => store.rejected(),
     pending: () => store.request().writes,
     conflicts: () => store.conflicts(),
     dismiss: (id) => store.dismiss(id),
@@ -160,10 +163,10 @@ export async function connect<S extends Schema = Record<string, Document>>(
       if (closed) return;
       closed = true;
       link?.close();
-      for (const set of listeners.values()) set.clear();
-      listeners.clear();
+      subscriptions.close();
       store.close();
     },
   };
   return expose<S, Controls>(control, collection);
 }
+export { dashboard } from "./dashboard.js";

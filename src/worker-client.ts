@@ -1,3 +1,7 @@
+import { withHandle, receipt, rejection } from "./results.js";
+import { filter, type Filter } from "./query.js";
+import { saved, page } from "./rpc.js";
+import type { Change, Query } from "./api.js";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import {
@@ -37,11 +41,13 @@ export async function connectWorker<
   let failure: Error | undefined;
   const requests = new Map<number, Pending>();
   const subscribers = new Map<number, (rows: Row<Document>[]) => void>();
+  const changes = new Map<number, (change: Change<Document>) => void>();
   function fail(error: Error) {
     failure = error;
     for (const request of requests.values()) request.reject(error);
     requests.clear();
     subscribers.clear();
+    changes.clear();
   }
   worker.on("error", fail);
   worker.on("exit", (code) =>
@@ -55,6 +61,14 @@ export async function connectWorker<
       return;
     }
     const message = parsed.data;
+    if (message.kind === "change") {
+      try {
+        changes.get(message.seq)?.(message.change);
+      } catch (error) {
+        process.emitWarning(String(error));
+      }
+      return;
+    }
     if (message.kind === "snapshot") {
       try {
         subscribers.get(message.seq)?.(message.snapshot);
@@ -93,6 +107,8 @@ export async function connectWorker<
   let closing: Promise<void> | undefined;
   const done = z.void();
   const controls: AsyncControls = {
+    confirm: (id, timeoutMs) => call({ op: "confirm", id, timeoutMs }, receipt),
+    rejected: () => call({ op: "rejected" }, rejection.array()),
     status: () => call({ op: "status" }, status),
     conflicts: () => call({ op: "conflicts" }, edits),
     pending: () => call({ op: "pending" }, edits),
@@ -102,6 +118,7 @@ export async function connectWorker<
         closing = call({ op: "close" }, done).finally(() => worker.terminate());
         failure = Error("Drift worker closed");
         subscribers.clear();
+        changes.clear();
       }
       return closing;
     },
@@ -113,31 +130,58 @@ export async function connectWorker<
     throw error;
   }
   function collection(name: string): Collection<Document> {
+    function stop(key: number) {
+      if (subscribers.delete(key) || changes.delete(key))
+        void call({ op: "unsubscribe", key }, done).catch((error) =>
+          process.emitWarning(String(error)),
+        );
+    }
+    function listen(key: number, operation: Command) {
+      void call(operation, done, key).catch((error) => {
+        subscribers.delete(key);
+        changes.delete(key);
+        process.emitWarning(String(error));
+      });
+      return () => stop(key);
+    }
+    function query(where: Filter): Query<Document> {
+      return {
+        all: () => call({ op: "all", name, where }, row.array()),
+        page: (options = {}) =>
+          call({ op: "page", name, where, options }, page),
+        subscribe(listener) {
+          if (failure) throw failure;
+          const key = ++seq;
+          subscribers.set(key, listener);
+          return listen(key, { op: "subscribe", name, where });
+        },
+        onChange(listener) {
+          if (failure) throw failure;
+          const key = ++seq;
+          changes.set(key, listener);
+          return listen(key, { op: "onChange", name, where });
+        },
+      };
+    }
+    const handle = (mutationId: string) =>
+      withHandle({}, mutationId, controls.confirm);
+    const result = ({ value, mutationId }: z.infer<typeof saved>) =>
+      withHandle<Row<Document>>(value, mutationId, controls.confirm);
     return {
-      insert: (data) => call({ op: "insert", name, data }, row),
-      create: (id, data) => call({ op: "create", name, id, data }, row),
-      replace: (id, data) => call({ op: "replace", name, id, data }, done),
+      ...query({}),
+      where: (fields) => query(filter.parse(fields)),
+      insert: (data) => call({ op: "insert", name, data }, saved).then(result),
+      create: (id, data) =>
+        call({ op: "create", name, id, data }, saved).then(result),
+      replace: (id, data) =>
+        call({ op: "replace", name, id, data }, z.uuidv4()).then(handle),
       compareAndSet: (id, version, data) =>
-        call({ op: "compareAndSet", name, id, version, data }, done),
-      delete: (id) => call({ op: "delete", name, id }, done),
+        call({ op: "compareAndSet", name, id, version, data }, z.uuidv4()).then(
+          handle,
+        ),
+      delete: (id) => call({ op: "delete", name, id }, z.uuidv4()).then(handle),
       get: (id) => call({ op: "get", name, id }, row.optional()),
       read: (id) => call({ op: "read", name, id }, versioned.optional()),
-      all: () => call({ op: "all", name }, row.array()),
-      subscribe(listener) {
-        if (failure) throw failure;
-        const key = ++seq;
-        subscribers.set(key, listener);
-        void call({ op: "subscribe", name }, done, key).catch((error) => {
-          subscribers.delete(key);
-          process.emitWarning(String(error));
-        });
-        return () => {
-          if (subscribers.delete(key))
-            void call({ op: "unsubscribe", key }, done).catch((error) =>
-              process.emitWarning(String(error)),
-            );
-        };
-      },
     };
   }
   return expose<S, AsyncControls>(controls, collection);

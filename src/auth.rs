@@ -9,6 +9,7 @@ use subtle::ConstantTimeEq;
 pub struct Device {
     pub name: String,
     sha256: String,
+    read: Vec<String>,
     write: Vec<String>,
 }
 
@@ -17,6 +18,20 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl Device {
+    pub fn scope(&self, selected: Option<&[String]>) -> Option<Vec<String>> {
+        let mut scope = selected.unwrap_or(&self.read).to_vec();
+        if scope.is_empty()
+            || scope.len() > 128
+            || !scope.iter().all(|name| {
+                self.read.iter().any(|s| s == "*" || s == name) && (valid_name(name) || name == "*")
+            })
+        {
+            return None;
+        }
+        scope.sort();
+        scope.dedup();
+        Some(scope)
+    }
     pub fn permits(&self, collection: &str) -> bool {
         self.write.iter().any(|s| s == "*" || s == collection)
     }
@@ -40,6 +55,7 @@ impl Registry {
             vec![Device {
                 name: "development".into(),
                 sha256: format!("{:x}", Sha256::digest(token)),
+                read: vec!["*".into()],
                 write: vec!["*".into()],
             }]
         };
@@ -61,7 +77,9 @@ impl Registry {
                 "invalid or duplicate token hash"
             );
             ensure!(
-                device.write.iter().all(|s| s == "*" || valid_name(s)),
+                device.scope(None).is_some()
+                    && device.write.iter().all(|s| (s == "*" || valid_name(s))
+                        && device.read.iter().any(|r| r == "*" || r == s)),
                 "invalid collection grant"
             );
         }

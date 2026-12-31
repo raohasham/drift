@@ -12,3 +12,4 @@ CREATE INDEX IF NOT EXISTS drift_feed ON drift_events(app, seq);
 CREATE INDEX IF NOT EXISTS drift_heads ON drift_events(app, collection, record, seq DESC) WHERE accepted;
 ALTER TABLE drift_events ADD COLUMN IF NOT EXISTS device text;
 ALTER TABLE drift_events ADD COLUMN IF NOT EXISTS fingerprint bytea;
+CREATE INDEX IF NOT EXISTS drift_collection_feed ON drift_events(app, collection, seq);
