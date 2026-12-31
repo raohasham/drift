@@ -157,6 +157,7 @@ export class Store {
       else {
         conditions.push(expr + "=?");
         params.push(typeof value === "boolean" ? Number(value) : value);
+        if (typeof value === "string") conditions.push(kind + "='text'");
         if (typeof value === "boolean")
           conditions.push(kind + " IN ('true','false')");
         if (typeof value === "number")

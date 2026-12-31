@@ -50,10 +50,12 @@ for (const mode of ["connect", "connectWorker"]) {
     async (t) => {
       const db = await drift[mode]("workspace", { file: ":memory:", url: "" });
       t.after(() => db.$drift.close());
-      for (const value of [true, 1, null, false, "1"])
+      for (const value of [true, 1, null, false, "1", "[]", "{}"])
         await db.docs.insert({ value });
+      await db.docs.insert({ value: [] });
+      await db.docs.insert({ value: {} });
       for (let i = 0; i < 7; i++) await db.docs.insert({ tag: "A", rank: i });
-      for (const value of [true, 1, null, false, "1"])
+      for (const value of [true, 1, null, false, "1", "[]", "{}"])
         assert.equal((await db.docs.where({ value }).all()).length, 1);
       const query = db.docs.where({ tag: "A" });
       let page = await query.page({ limit: 2 });
