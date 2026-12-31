@@ -1,5 +1,19 @@
 # Performance and reliability
 
+## Reconnecting 32 clients on v0.3
+
+Each client queues 100 documents offline. The timer starts when all 3,200 writes are ready for replay and stops after verifying every expected row. The full-feed run sends all records to every client. In the grouped runs, four clients share each collection. Each client must see the other three clients' documents in its group and no records from the seven other collections. The load generator uses a broad development token with narrower client selections. Server-enforced grants are tested separately in the [integration suite](../tests/suite.mjs).
+
+| Mode | Collections | Verified copies | Convergence | Writes/s | Main loop p99 | Node peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inline, full feed | 1 | 102,400 | 29.53 s | 108 | 1,298 ms | 283 MiB |
+| Inline, selective | 8 | 12,800 | 5.56 s | 575 | 813 ms | 120 MiB |
+| Workers, selective | 8 | 12,800 | 18.43 s | 174 | 59 ms | 1,260 MiB |
+
+These measurements use one shared Linux host, a four-core quota, 16 GiB memory, Node.js 24.22.3, PostgreSQL 16.16, loopback networking and on-disk SQLite. Each row is one run. All inline clients compete for the same Node thread. The grouped runs do less replication work because clients need fewer documents. Only partition collections where this matches the application's access model. Worker mode includes startup for all 32 isolates.
+
+Before the SDK reused validated remote documents on pages with an empty local queue, the full-feed run took 33.28 s. A separate run overlapping other tests took 50.51 s. The [raw results](local-benchmarks.json) include both. The variation and high event-loop delay warrant deployment-specific measurements before choosing a latency budget.
+
 ## Subscription costs
 
 Run `npm run bench:subscriptions` after building the SDK. The harness seeds a real local SQLite file with queued documents. It updates a single document 25 times per mode, discards five warmups and measures the remaining 20 updates. One listener counts calls. The filtered query matches 5% of documents. It does not measure the initial query, index build or rendering a UI.
@@ -17,7 +31,7 @@ These are small samples from one shared Linux machine. Filesystem latency varied
 
 Use the disposable service setup below and run `npm run soak -- 3600 6` for one hour with six clients. The harness rotates an offline client through the group, reopens its database, checks individual receipts and periodically compares all visible rows against an independent model. A rolling window of documents exercises inserts, conditional replacements and deletions. Historical receipts continue accumulating.
 
-A short local run completed 226 disconnect and restart cycles in 186 seconds with six clients, 3,948 accepted writes and 16,200 verified row copies. Peak Node RSS was 132.46 MiB. A multi-hour deployment soak remains necessary for capacity planning.
+A short local run completed 226 disconnect and restart cycles in 186 seconds with six clients, 3,948 accepted writes and 16,200 verified row copies. Peak Node RSS was 132.46 MiB. An eight-client run on v0.3 completed 567 restarts in 300.48 seconds, with 13,448 accepted writes and 72,320 verified row copies. Peak Node RSS was 202.98 MiB. This run preceded the empty-queue optimization. A multi-hour deployment soak remains necessary for capacity planning.
 
 ## Historical replay comparison
 
@@ -59,6 +73,6 @@ npm run load -- 32 100
 kill "$pid"
 ```
 
-Use `DRIFT_WORKERS=1 npm run load -- 32 100` for the worker case. Use a fresh app name to exclude prior replay history. The harness deletes its own local files after the run. The PostgreSQL test records remain.
+Use `npm run load -- 32 100 8` for eight groups and `DRIFT_WORKERS=1 npm run load -- 32 100 8` to run them in workers. The optional third argument must divide the client count and range from 1 to 128. Set DRIFT_LOAD_PORT to match a custom loopback port. Use a fresh app name to exclude prior replay history. The harness deletes its own local files after the run. The PostgreSQL test records remain.
 
-Before sizing a deployment, repeat with separate machines, real order sizes, subscriptions, aged history, slow disks, constrained links, TLS and sustained traffic. Monitor queue growth and conflicts throughout a full service shift. Include server failover and backup restore exercises. This test covers a reconnect burst on one host.
+Before sizing a deployment, repeat with separate machines, representative document sizes, subscriptions, aged history, slow disks, constrained links, TLS and sustained traffic. Monitor queue growth and conflicts throughout a full service shift. Include server failover and backup restore exercises. This test covers a reconnect burst on one host.

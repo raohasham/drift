@@ -37,3 +37,21 @@ jobs:
           trap 'kill "$pid"' EXIT
           curl --retry 10 --retry-connrefused --fail http://127.0.0.1:8080/readyz
           npm run load -- 8 50
+          npm run load -- 8 50 4
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/dev.mjs
+      - run: docker compose build server
+      - run: docker compose up -d --wait db
+      - run: npm run test:restore
+      - if: always()
+        run: docker compose down

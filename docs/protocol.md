@@ -26,11 +26,11 @@ Connect to `/v3/{app}` with an Authorization bearer header. Keep one request in 
 }
 ```
 
-Each response contains up to 64 ordered events, a more flag and a through sequence for submitted writes. Each event has seq, mutation, accepted and write fields. A null write denotes a rejected or compacted receipt. A non-null write with null data is a deletion. The client requests further pages without resubmitting while catching up to through. On network loss it retries from the durable cursor with the original UUIDs.
+Each response contains up to 64 ordered events, a more flag and a through sequence for submitted writes. Each event has seq, mutation, accepted and write fields. A null write denotes a rejected or compacted receipt. A non-null write with null data is a deletion. The client requests further pages without resubmitting while catching up to through. The SDK tracks outstanding mutation IDs across pages. If the response reaches the promised sequence with an ID missing, or a returned body differs from the queued write, the client blocks before committing that page. On network loss it retries from the durable cursor with the original UUIDs.
 
 The SDK updates heads, consumes receipts, saves local conflicts and advances the cursor and its mutation anchor in a single SQLite transaction. It keeps rejected data locally. The server stores a fingerprint for new rejections and excludes their bodies from the feed. The anchor detects a missing or replaced checkpoint. It cannot prove the integrity of the whole history. A migrated v1 checkpoint has no anchor until a new page commits.
 
-Transport limits are 32 writes per request, 512 KiB inbound on the service and 5 MiB inbound on the SDK. The SDK stops at 500,000 bytes of queued mutation bodies. Connection retries use randomized exponential backoff capped at 30 seconds. Invalid credentials, read-scope errors, mutation collisions and history mismatches require intervention.
+Transport limits are 32 writes per request, 512 KiB inbound on the service and 5 MiB inbound on the SDK. The SDK stops at 500,000 bytes of queued mutation bodies. An unanswered request terminates the socket after 15 seconds. Connection retries use randomized exponential backoff capped at 30 seconds. Invalid credentials, read-scope errors, mutation collisions and history mismatches require intervention.
 
 ## Selective bootstrap
 

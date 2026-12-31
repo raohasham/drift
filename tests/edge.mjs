@@ -147,3 +147,247 @@ test("reentrant listeners cannot call an unsubscribed observer or silently dupli
   assert.equal((await db.orders.get(id)).total, 150);
   assert.equal(db.$drift.status().pending, 2);
 });
+
+test("account change cannot inherit an identity-bound offline queue", async (t) => {
+  const options = { file: file(t), url: "" };
+  const a = await drift.connect("workspace", {
+    ...options,
+    identity: "user-A",
+  });
+  const original = await a.items.insert({ label: "private" });
+  a.$drift.close();
+  await assert.rejects(
+    drift.connect("workspace", options),
+    /identity mismatch/,
+  );
+  await assert.rejects(
+    drift.connectWorker("workspace", { ...options, identity: "user-B" }),
+    /identity mismatch/,
+  );
+  const reopened = await drift.connect("workspace", {
+    ...options,
+    identity: "user-A",
+  });
+  assert.equal(reopened.$drift.pending()[0].mutation, original.mutationId);
+  reopened.$drift.close();
+});
+
+test("a checkpoint cannot pass an omitted receipt or a mismatched row", () => {
+  const store = new Store(":memory:", "workspace");
+  try {
+    const write = store.enqueue("items", undefined, { text: "original" });
+    const event = { write, seq: "2", mutation: write.mutation, accepted: true };
+    const page = { through: "2", more: false };
+    const unrelated = { ...write, mutation: randomUUID(), id: randomUUID() };
+    assert.throws(
+      () =>
+        store.apply(
+          {
+            ...page,
+            events: [
+              { ...event, mutation: unrelated.mutation, write: unrelated },
+            ],
+          },
+          undefined,
+          [write.mutation],
+        ),
+      /Missing write/,
+    );
+    assert.throws(
+      () =>
+        store.apply(
+          {
+            ...page,
+            events: [{ ...event, write: { ...write, id: randomUUID() } }],
+          },
+          undefined,
+          [write.mutation],
+        ),
+      /Mismatched/,
+    );
+    assert.throws(
+      () =>
+        store.apply(
+          {
+            ...page,
+            events: [
+              { ...event, write: { ...write, data: { text: "modified" } } },
+            ],
+          },
+          undefined,
+          [write.mutation],
+        ),
+      /Mismatched/,
+    );
+    assert.equal(store.status().cursor, "0");
+    assert.equal(store.status().pending, 1);
+    store.apply({ ...page, events: [event] }, undefined, [write.mutation]);
+    assert.equal(store.status().pending, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("failed SQLite checkpoint rolls back receipt, pending queue and remote data before replay", async (t) => {
+  const path = file(t);
+  const initial = new Store(path, "workspace");
+  const write = initial.enqueue("items", undefined, { text: "original" });
+  initial.close();
+  const other = {
+    ...write,
+    mutation: randomUUID(),
+    id: randomUUID(),
+    data: { text: "remote" },
+  };
+  const events = [other, write].map((entry, index) => ({
+    write: entry,
+    accepted: true,
+    seq: String(index + 1),
+    mutation: entry.mutation,
+  }));
+  const page = { events, through: "2", more: false };
+  const fault = new DatabaseSync(path);
+  fault.exec(
+    "CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF cursor ON meta BEGIN SELECT RAISE(ABORT, 'checkpoint failure'); END",
+  );
+  fault.close();
+  const interrupted = new Store(path, "workspace");
+  try {
+    const receipt = interrupted.confirmations.wait(write.mutation, 10);
+    assert.throws(
+      () => interrupted.apply(page, undefined, [write.mutation]),
+      /checkpoint failure/,
+    );
+    assert.equal((await receipt).status, "timeout");
+    assert.equal(interrupted.status().cursor, "0");
+    assert.equal(interrupted.status().pending, 1);
+  } finally {
+    interrupted.close();
+  }
+  const inspect = new DatabaseSync(path);
+  try {
+    for (const name of ["heads", "receipts"])
+      assert.equal(
+        inspect.prepare("SELECT count(*) AS n FROM " + name).get().n,
+        0,
+      );
+    assert.equal(
+      inspect.prepare("SELECT count(*) AS n FROM documents").get().n,
+      1,
+    );
+    inspect.exec("DROP TRIGGER fail_checkpoint");
+  } finally {
+    inspect.close();
+  }
+  const recovered = new Store(path, "workspace");
+  try {
+    assert.deepEqual(recovered.request().writes, [write]);
+    recovered.apply(page, undefined, [write.mutation]);
+    assert.equal(
+      (await recovered.confirmations.wait(write.mutation)).status,
+      "accepted",
+    );
+    assert.equal(recovered.status().pending, 0);
+    assert.equal(recovered.status().cursor, "2");
+  } finally {
+    recovered.close();
+  }
+});
+
+test("remote pages coalesce changes and preserve a newer pending local overlay", () => {
+  const db = new Store(":memory:", "workspace");
+  try {
+    const first = {
+      collection: "items",
+      id: randomUUID(),
+      mutation: randomUUID(),
+      base: null,
+      data: { n: 1 },
+    };
+    const next = {
+      ...first,
+      mutation: randomUUID(),
+      base: first.mutation,
+      data: { n: 2 },
+    };
+    const last = {
+      ...next,
+      mutation: randomUUID(),
+      base: next.mutation,
+      data: null,
+    };
+    const event = (write, seq) => ({
+      seq,
+      write,
+      accepted: true,
+      mutation: write.mutation,
+    });
+    const page = { more: false, through: null };
+    const applied = db.apply({
+      ...page,
+      events: [event(first, "1"), event(next, "2")],
+    });
+    assert.equal(applied.changed.length, 1);
+    assert.deepEqual(applied.changed[0].after, next);
+    assert.deepEqual(db.rows("items"), [{ id: first.id, n: 2 }]);
+    const local = db.enqueue("items", first.id, { n: 3 });
+    const hidden = db.apply({ ...page, events: [event(last, "3")] });
+    assert.deepEqual(hidden.changed, []);
+    assert.deepEqual(db.rows("items"), [{ id: first.id, n: 3 }]);
+    const rejected = db.apply({
+      ...page,
+      events: [
+        { seq: "4", write: null, accepted: false, mutation: local.mutation },
+      ],
+    });
+    assert.equal(rejected.changed.length, 1);
+    assert.deepEqual(db.rows("items"), []);
+    assert.equal(db.get("items", first.id).data, null);
+  } finally {
+    db.close();
+  }
+});
+
+test("receipt tracking crosses page boundaries without accepting an unrelated final event", () => {
+  const store = new Store(":memory:", "scope");
+  try {
+    const a = store.enqueue("items", undefined, { v: 1 });
+    const b = store.enqueue("items", undefined, { v: 2 });
+    const event = (write, seq) => ({
+      seq,
+      write,
+      mutation: write.mutation,
+      accepted: true,
+    });
+    const events = Array.from({ length: 63 }, (_, i) => ({
+      seq: String(i + 1),
+      accepted: false,
+      mutation: randomUUID(),
+      write: null,
+    }));
+    events.push(event(a, "64"));
+    const page = store.apply({ events, more: true, through: "65" }, undefined, [
+      a.mutation,
+      b.mutation,
+    ]);
+    assert.deepEqual(page.missing, [b.mutation]);
+    assert.equal(store.status().pending, 1);
+    const finish = (write) =>
+      store.apply(
+        { events: [event(write, "65")], more: false, through: null },
+        page.through,
+        page.missing,
+      );
+    assert.throws(
+      () => finish({ ...b, id: randomUUID(), mutation: randomUUID() }),
+      /Missing write/,
+    );
+    assert.equal(store.status().cursor, "64");
+    assert.equal(store.status().pending, 1);
+    assert.deepEqual(finish(b).missing, []);
+    assert.equal(store.status().cursor, "65");
+    assert.equal(store.status().pending, 0);
+  } finally {
+    store.close();
+  }
+});

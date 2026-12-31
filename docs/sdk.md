@@ -11,12 +11,15 @@ type Workspace = {
 };
 
 const db = await drift.connectWorker<Workspace>("workspace", {
-  file: "projects.sqlite",
+  file: "projects-account-42.sqlite",
+  identity: "account-42",
   collections: ["tasks", "tags"],
 });
 ```
 
-The default file is the application name followed by .sqlite. Use a durable local filesystem and one open client per file. Both connection modes accept file, url, token and collections. The URL and token default to DRIFT_URL and DRIFT_TOKEN. Set url to an empty string for explicit offline use. Use a secure wss:// URL outside loopback. Supply only the base URL. The SDK appends the protocol path.
+The default file is the application name followed by .sqlite. Use a durable local filesystem and one open client per file. Both connection modes accept file, identity, url, token and collections. The URL and token default to DRIFT_URL and DRIFT_TOKEN. Set url to an empty string for explicit offline use. Use a secure wss:// URL outside loopback. Supply only the base URL. The SDK appends the protocol path.
+
+For a multi-account application, set `identity` to a stable, nonsecret account identifier when creating each file. The SDK stores it in SQLite and checks it on every open, including offline and in worker mode. It refuses a different value or an omitted identity on a bound file. A file created without an identity cannot be relabeled. To adopt this option, first reconcile any pending work under the original account, preserve the original file and bootstrap a new file. Keep separate files for different scopes. This option guards against accidental file reuse. It provides neither authentication nor encryption. The server authorizes the bearer token independently.
 
 The inline client runs SQLite on the calling thread. Worker mode runs database and replication work on a dedicated Node worker, trades additional memory for a more responsive main thread and bounds outstanding operations. Await worker controls, including close. Awaiting the inline controls also works. Type parameters convey application types, and runtime validation checks the wire format and JSON constraints. Validate application-specific fields separately.
 

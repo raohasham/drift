@@ -49,7 +49,11 @@ export async function connect<S extends Schema = Record<string, Document>>(
 ) {
   const settings = connectionOptions.parse(options);
   const remote = endpoint(app, settings);
-  const store = new Store(settings.file ?? app + ".sqlite", app);
+  const store = new Store(
+    settings.file ?? app + ".sqlite",
+    app,
+    settings.identity,
+  );
   const subscriptions = new Subscriptions();
   const confirm = (id: string, timeoutMs?: number) =>
     store.confirmations.wait(id, timeoutMs);

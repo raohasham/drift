@@ -12,7 +12,8 @@
     "check": "prettier --check src/*.ts scripts/*.mjs tests/*.mjs dashboard/* && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings",
     "dev": "node scripts/dev.mjs && docker compose up --build",
     "soak": "node scripts/soak.mjs",
-    "bench:subscriptions": "node scripts/subscriptions.mjs"
+    "bench:subscriptions": "node scripts/subscriptions.mjs",
+    "test:restore": "node --env-file=.drift/client.env scripts/restore.mjs"
   },
   "repository": {
     "type": "git",

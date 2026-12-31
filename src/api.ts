@@ -5,6 +5,12 @@ import { mutation, sequence } from "./protocol.js";
 
 export const options = z.strictObject({
   file: z.string().optional(),
+  identity: z
+    .string()
+    .min(1)
+    .max(256)
+    .refine((value) => value.isWellFormed() && !value.includes("\0"))
+    .optional(),
   url: z.string().optional(),
   token: z.string().optional(),
   collections: z

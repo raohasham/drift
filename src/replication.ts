@@ -10,6 +10,7 @@ export class Replication {
   private busy = false;
   private single = false;
   private sent: string[] = [];
+  private awaiting: string[] = [];
   private denied: string[] = [];
   private snapshot: string | undefined;
   private initialized = false;
@@ -55,6 +56,7 @@ export class Replication {
       this.busy = false;
       if (this.closed) return;
       this.through = undefined;
+      this.awaiting = [];
       this.state = "offline";
       this.timer = setTimeout(
         () => this.open(),
@@ -86,10 +88,12 @@ export class Replication {
           return;
         }
         if (typeof page?.error === "string") return this.block(page.error);
-        const { changed, more, through, snapshot } = this.store.apply(
+        const { changed, more, through, snapshot, missing } = this.store.apply(
           page,
           this.through,
+          this.sent.length ? this.sent : this.awaiting,
         );
+        this.awaiting = missing;
         if (!more && this.denied.length) {
           changed.push(...this.store.reject(this.denied));
           this.denied = [];
@@ -131,7 +135,11 @@ export class Replication {
     clearTimeout(this.timer);
     this.busy = true;
     this.dirty = false;
-    this.timer = setTimeout(() => socket.terminate(), 15000);
+    this.timer = setTimeout(() => {
+      this.error = "Replication response timed out";
+      this.state = "offline";
+      socket.terminate();
+    }, 15000);
     try {
       const req = this.store.request(this.through, this.single);
       if (this.snapshot !== undefined || this.denied.length) req.writes = [];

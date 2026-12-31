@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -445,12 +445,47 @@ try {
       assert.equal(mismatch.$drift.status().error, "scope_mismatch");
     },
   );
+  const certificate = root + "/loopback.crt";
+  const privateKey = root + "/loopback.key";
+  execFileSync("openssl", [
+    "req",
+    "-x509",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:P-256",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    "/CN=localhost",
+    "-addext",
+    "subjectAltName=IP:127.0.0.1",
+    "-out",
+    certificate,
+    "-keyout",
+    privateKey,
+  ]);
   const tests = spawn(
     process.execPath,
-    ["--test", "--test-concurrency=1", "tests/drift.mjs", "tests/races.mjs"],
+    [
+      "--test",
+      "--test-concurrency=1",
+      "tests/drift.mjs",
+      "tests/races.mjs",
+      "tests/failures.mjs",
+      "tests/edge.mjs",
+      "tests/features.mjs",
+    ],
     {
       stdio: "inherit",
-      env: { ...env, DRIFT_INTEGRATION: "1", DRIFT_TOKEN: token },
+      env: {
+        ...env,
+        DRIFT_INTEGRATION: "1",
+        DRIFT_TOKEN: token,
+        NODE_EXTRA_CA_CERTS: certificate,
+        DRIFT_TEST_KEY: privateKey,
+      },
     },
   );
   assert.equal((await once(tests, "exit"))[0], 0);

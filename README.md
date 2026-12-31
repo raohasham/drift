@@ -4,7 +4,7 @@
 
 Drift works wherever you need a local working copy. A desktop editor can save drafts during a network outage. A field application can record observations and sync them later. A background process can follow a single collection. You choose the documents, the access rules and how to handle competing edits.
 
-[SDK and receipts](docs/sdk.md) · [Replication protocol](docs/protocol.md) · [Deployment](docs/operations.md) · [Benchmarks](docs/performance.md)
+[SDK and receipts](docs/sdk.md) · [Replication protocol](docs/protocol.md) · [Deployment](docs/operations.md) · [Benchmarks](docs/performance.md) · [Failure tests](docs/reliability.md)
 
 ## Try it offline
 
@@ -75,7 +75,7 @@ Open the private loopback URL on the same machine. Follow queue depth, filter pe
 
 - Each application has an ordered PostgreSQL feed. The service enforces collection read and write grants. A client can narrow its selection further with the collections option.
 - Updates use version checks. Competing offline writes can be rejected after reconnecting. Inspect conflicts and denied writes separately. Independent authorized writes continue syncing.
-- One database file belongs to one application and replication scope. Protect local files and use separate files for separate identities.
+- One database file belongs to one application and replication scope. For multi-account apps, use separate files and set the [identity option](docs/sdk.md#connections) from first use.
 - Transactions cover local persistence and replication checkpoints. Cross-document business operations, external side effects and row-level authorization remain application concerns.
 - This release uses protocol v3. Upgrade the service, grants and clients together using the [migration guide](docs/operations.md).
 
@@ -88,4 +88,4 @@ npm test
 DATABASE_URL=postgres://localhost/drift_test npm run test:integration
 ```
 
-Use a disposable UTF-8 PostgreSQL database, stable Rust with Clippy and rustfmt, and OpenSSL development libraries. Stop Compose first because the integration suite starts its own service on port 8080. The suite exercises lost replies, process crashes, stale edits, grant isolation, snapshot catch-up and lock timeouts. See the [performance guide](docs/performance.md) for replay, subscription and sustained reliability tests.
+Use a disposable UTF-8 PostgreSQL database, stable Rust with Clippy and rustfmt, and the OpenSSL CLI and development libraries. Stop Compose first because the integration suite starts its own service on port 8080. The suite exercises lost replies, process crashes, stale edits, grant isolation, snapshot catch-up and lock timeouts. See the [performance guide](docs/performance.md) for replay, subscription and sustained reliability tests.

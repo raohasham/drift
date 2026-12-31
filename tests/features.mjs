@@ -55,6 +55,14 @@ for (const mode of ["connect", "connectWorker"]) {
       for (let i = 0; i < 7; i++) await db.docs.insert({ tag: "A", rank: i });
       for (const value of [true, 1, null, false, "1"])
         assert.equal((await db.docs.where({ value }).all()).length, 1);
+      for (const value of [[1], { x: 3 }]) {
+        await db.docs.insert({ value });
+        const literal = JSON.stringify(value);
+        const exact = db.docs.where({ value: literal });
+        assert.deepEqual(await exact.all(), []);
+        const match = await db.docs.insert({ value: literal });
+        assert.deepEqual((await exact.page()).rows, [match]);
+      }
       const query = db.docs.where({ tag: "A" });
       let page = await query.page({ limit: 2 });
       const rows = [...page.rows];

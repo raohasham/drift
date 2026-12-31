@@ -13,6 +13,7 @@ import {
 } from "./query.js";
 
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -22,6 +23,12 @@ import {
   checkValue,
   type Write,
 } from "./protocol.js";
+
+type TouchedRecord = {
+  name: string;
+  id: string;
+  visible?: { write: Write; body: string };
+};
 
 const recordId = z.uuidv4().toLowerCase();
 const checkpoint = z.object({
@@ -64,7 +71,7 @@ export class Store {
     }
     return statement;
   }
-  constructor(file: string, app: string) {
+  constructor(file: string, app: string, identity?: string) {
     this.db = new DatabaseSync(file);
     try {
       this.db.exec(`
@@ -93,11 +100,22 @@ export class Store {
       ) {
         this.db.exec("ALTER TABLE meta ADD COLUMN anchor TEXT");
       }
-      this.db
-        .prepare(
+      this.atomic(() => {
+        const created = this.prepare(
           "INSERT OR IGNORE INTO meta(singleton,app,cursor) VALUES(1,?,?)",
-        )
-        .run(app, "0");
+        ).run(app, "0").changes;
+        if (created && identity)
+          this.prepare("INSERT INTO settings VALUES('identity',?)").run(
+            identity,
+          );
+        const owner = this.prepare(
+          "SELECT value FROM settings WHERE key='identity'",
+        ).get()?.["value"];
+        if (owner !== identity)
+          throw Error(
+            "SQLite identity mismatch. Use a separate file for this identity",
+          );
+      });
       if (this.db.prepare("SELECT app FROM meta").get()?.["app"] !== app)
         throw Error("SQLite file belongs to another app");
       if (
@@ -159,6 +177,7 @@ export class Store {
         params.push(typeof value === "boolean" ? Number(value) : value);
         if (typeof value === "boolean")
           conditions.push(kind + " IN ('true','false')");
+        if (typeof value === "string") conditions.push(kind + "='text'");
         if (typeof value === "number")
           conditions.push(kind + " IN ('integer','real')");
       }
@@ -181,12 +200,17 @@ export class Store {
         return { ...write.data, id: write.id };
       });
   }
-  private project(name: string, id: string, write: Write | undefined) {
+  private project(
+    name: string,
+    id: string,
+    write: Write | undefined,
+    body?: string,
+  ) {
     if (write?.data)
       this.prepare("INSERT OR REPLACE INTO documents VALUES(?,?,?)").run(
         name,
         id,
-        JSON.stringify(write),
+        body ?? JSON.stringify(write),
       );
     else
       this.prepare("DELETE FROM documents WHERE collection=? AND id=?").run(
@@ -194,17 +218,17 @@ export class Store {
         id,
       );
   }
-  private refresh(touched: Map<string, { name: string; id: string }>) {
+  private refresh(touched: Map<string, TouchedRecord>) {
     const changed: Delta[] = [];
-    for (const { name, id } of touched.values()) {
+    for (const { name, id, visible } of touched.values()) {
       const old = this.prepare(
         "SELECT body FROM documents WHERE collection=? AND id=?",
       ).get(name, id);
       const before = old && decode(old["body"]);
-      const after = this.get(name, id);
+      const after = visible?.write ?? this.get(name, id);
       if (before?.mutation === after?.mutation || (!before && !after?.data))
         continue;
-      this.project(name, id, after);
+      this.project(name, id, after, visible?.body);
       changed.push({ name, id, before, after });
     }
     return changed;
@@ -272,7 +296,7 @@ export class Store {
       this.prepare(
         "INSERT INTO pending(mutation,collection,id,body) VALUES(?,?,?,?)",
       ).run(write.mutation, collection, record, body);
-      this.project(collection, record, write);
+      this.project(collection, record, write, body);
       return write;
     });
   }
@@ -308,7 +332,7 @@ export class Store {
   reject(denied: string[]) {
     const results: Confirmation[] = [];
     const changed = this.atomic(() => {
-      const touched = new Map<string, { name: string; id: string }>();
+      const touched = new Map<string, TouchedRecord>();
       for (const key of denied) {
         const root = this.prepare(
           "SELECT collection,id,position FROM pending WHERE mutation=?",
@@ -352,21 +376,32 @@ export class Store {
         rejection.parse({ write: decode(row["body"]), reason: row["reason"] }),
       );
   }
-  apply(input: unknown, waiting?: string) {
+  apply(input: unknown, waiting?: string, expected: readonly string[] = []) {
     const { events, more, through, scope, snapshot } = response.parse(input);
     const target = through ?? waiting;
     const last = events.at(-1)?.seq;
+    const missing = new Set(expected);
+    for (const event of events) missing.delete(event.mutation);
+    if (
+      expected.length &&
+      (!target || !last || (BigInt(last) >= BigInt(target) && missing.size))
+    ) {
+      throw Error("Missing write acknowledgement");
+    }
     if (target && (!last || (!more && BigInt(target) > BigInt(last))))
       throw Error("Incomplete replication feed");
     if (more && events.length !== 64) throw Error("Short page");
     if (!events.length) {
       this.pin(scope);
-      return { changed: [], more, through, snapshot };
+      return { changed: [], more, through, snapshot, missing: [...missing] };
     }
     const results: Confirmation[] = [];
     const changed = this.atomic(() => {
       this.pin(scope);
-      const touched = new Map<string, { name: string; id: string }>();
+      const touched = new Map<string, TouchedRecord>();
+      const consume = this.prepare("SELECT 1 FROM pending LIMIT 1").get()
+        ? this.prepare("DELETE FROM pending WHERE mutation=? RETURNING body")
+        : undefined;
       let { cursor, anchor } = this.checkpoint();
       for (const { seq, accepted, mutation: key, write } of events) {
         if (BigInt(seq) <= BigInt(cursor)) throw Error("Invalid feed order");
@@ -374,11 +409,11 @@ export class Store {
           throw Error("Invalid event body");
         cursor = seq;
         anchor = key;
-        const own = this.prepare(
-          "DELETE FROM pending WHERE mutation=? RETURNING body",
-        ).get(key);
+        const own = consume?.get(key);
         const local = own && decode(own["body"]);
         if (local) {
+          if (write && !isDeepStrictEqual(write, local))
+            throw Error("Mismatched write acknowledgement");
           touched.set(local.collection + local.id, {
             name: local.collection,
             id: local.id,
@@ -396,22 +431,22 @@ export class Store {
         }
         const head = write ?? local;
         if (accepted && head) {
+          const body = JSON.stringify(head);
           this.prepare("INSERT OR REPLACE INTO heads VALUES(?,?,?)").run(
             head.collection,
             head.id,
-            JSON.stringify(head),
+            body,
           );
-          touched.set(head.collection + head.id, {
-            name: head.collection,
-            id: head.id,
-          });
+          const record: TouchedRecord = { name: head.collection, id: head.id };
+          if (!consume) record.visible = { write: head, body };
+          touched.set(head.collection + head.id, record);
         }
       }
       this.prepare("UPDATE meta SET cursor=?,anchor=?").run(cursor, anchor);
       return this.refresh(touched);
     });
     this.confirmations.publish(results);
-    return { changed, more, through, snapshot };
+    return { changed, more, through, snapshot, missing: [...missing] };
   }
   status() {
     return counts.parse(

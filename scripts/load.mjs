@@ -6,8 +6,23 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { drift } from "../dist/index.js";
 
-const [clients = 16, writes = 100] = process.argv.slice(2).map(Number);
-assert.ok([clients, writes].every((n) => Number.isSafeInteger(n) && n > 0));
+const [clients = 16, writes = 100, groups = 1] = process.argv
+  .slice(2)
+  .map(Number);
+assert.ok(
+  [clients, writes, groups].every((n) => Number.isSafeInteger(n) && n > 0),
+);
+assert.ok(
+  groups <= 128 && clients % groups === 0,
+  "Provide equal-sized groups, up to 128",
+);
+const partitions = Array.from({ length: groups }, (_, i) => ({
+  collection: groups === 1 ? "orders" : "records_" + i,
+  expected: new Map(),
+  high: 0n,
+}));
+const port = Number(process.env.DRIFT_LOAD_PORT ?? 8080);
+assert.ok(Number.isInteger(port) && port >= 1 && port <= 65535);
 const { DRIFT_APP: app, DRIFT_TOKEN: token } = process.env;
 assert.ok(
   app?.startsWith("load-") && token,
@@ -20,7 +35,7 @@ const run = randomUUID();
 const total = clients * writes;
 const local = [];
 const latencies = [];
-const expected = new Map();
+
 const loop = monitorEventLoopDelay({ resolution: 10 });
 const now = () => performance.now();
 const round = (n) => Math.round(n * 100) / 100;
@@ -32,11 +47,12 @@ function summary(samples) {
 try {
   const start = now();
   for (let i = 0; i < clients; i++) {
+    const { collection, expected } = partitions[i % groups];
     const db = await drift.connect(app, { file: dir + "/" + i, url: "" });
     try {
       for (let j = 0; j < writes; j++) {
         const before = now();
-        const row = await db.orders.insert({
+        const row = await db[collection].insert({
           run,
           terminal: i,
           number: j,
@@ -55,40 +71,60 @@ try {
   await Promise.all(
     Array.from({ length: clients }, async (_, i) => {
       const connect = workers ? drift.connectWorker : drift.connect;
-      terminals.push(
-        await connect(app, { file: dir + "/" + i, url: "ws://127.0.0.1:8080" }),
-      );
+      const partition = partitions[i % groups];
+      const db = await connect(app, {
+        file: dir + "/" + i,
+        url: "ws://127.0.0.1:" + port,
+        collections: groups === 1 ? undefined : [partition.collection],
+      });
+      terminals.push({ db, partition });
     }),
   );
   const drained = new Set();
   const verified = new Set();
-  let high = 0n;
+  let verifiedCopies = 0;
   while (verified.size < clients) {
     if (now() - queued > 180000)
       throw Error(
         "Timed out: " +
-          JSON.stringify(terminals.map((db) => db.$drift.status())),
+          JSON.stringify(
+            await Promise.all(terminals.map(({ db }) => db.$drift.status())),
+          ),
       );
-    const stats = await Promise.all(terminals.map((db) => db.$drift.status()));
-    for (const [index, db] of terminals.entries()) {
+    const stats = await Promise.all(
+      terminals.map(({ db }) => db.$drift.status()),
+    );
+    for (const [index, { db, partition }] of terminals.entries()) {
       const status = stats[index];
       assert.notEqual(status.state, "blocked", status.error);
       assert.equal(status.conflicts, 0);
+      assert.equal(status.rejected, 0);
       if (status.pending === 0 && !drained.has(db)) {
         latencies.push(now() - queued);
         drained.add(db);
       }
-      if (BigInt(status.cursor) > high) high = BigInt(status.cursor);
+      if (BigInt(status.cursor) > partition.high)
+        partition.high = BigInt(status.cursor);
     }
     if (drained.size === clients) {
-      for (const db of terminals) {
+      for (const { db, partition } of terminals) {
         if (
           !verified.has(db) &&
-          BigInt((await db.$drift.status()).cursor) === high
+          BigInt((await db.$drift.status()).cursor) === partition.high
         ) {
-          const rows = (await db.orders.all()).filter((row) => row.run === run);
-          assert.equal(rows.length, total);
-          for (const row of rows) assert.deepEqual(row, expected.get(row.id));
+          const rows = (await db[partition.collection].all()).filter(
+            (row) => row.run === run,
+          );
+          assert.equal(rows.length, partition.expected.size);
+          for (const row of rows)
+            assert.deepEqual(row, partition.expected.get(row.id));
+          for (const other of partitions)
+            if (other !== partition)
+              assert.deepEqual(await db[other.collection].page({ limit: 1 }), {
+                rows: [],
+                next: null,
+              });
+          verifiedCopies += rows.length;
           verified.add(db);
         }
       }
@@ -102,7 +138,8 @@ try {
       clients,
       writes,
       total,
-      verifiedCopies: verified.size * total,
+      groups,
+      verifiedCopies,
       queueMs: round(queued - start),
       insertMs: summary(local),
       clientDrainMs: summary(latencies),
@@ -114,6 +151,6 @@ try {
   );
 } finally {
   loop.disable();
-  await Promise.all(terminals.map((db) => db.$drift.close()));
+  await Promise.all(terminals.map(({ db }) => db.$drift.close()));
   rmSync(dir, { recursive: true, force: true });
 }

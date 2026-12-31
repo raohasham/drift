@@ -47,7 +47,9 @@ For an unchanged scope, reuse the same file and PostgreSQL history. On first ope
 
 For a narrower or wider grant, create a new file and let it bootstrap. A v2 database contains the previous application's full history and cannot safely be handed to a restricted client. Revoking permissions prevents future reads after reconnect. It cannot erase data already downloaded. Control cached data separately with filesystem permissions, encryption and device lifecycle management.
 
-Keep PostgreSQL point-in-time recovery and rehearse a restore to an isolated database. Back up SQLite after closing the client, including any WAL sidecars. A restored server can be behind offline devices. Preserve those files, compare committed orders with the business ledger and recover missing server events before reconnecting. Never discard a local file with pending writes to clear a mismatch.
+Keep PostgreSQL point-in-time recovery and rehearse a restore to an isolated database. Back up SQLite after closing the client, including any WAL sidecars. A restored server can be behind offline devices. Preserve those files, compare committed changes with independent application records and recover missing server events before reconnecting. Never discard a local file with pending writes to clear a mismatch.
+
+Use the [isolated restore drill](reliability.md#two-services-and-an-older-backup) to verify behavior when a device is ahead of its server.
 
 Once retention and audit requirements permit, back up PostgreSQL and run the following as a maintenance role. This permanently removes obsolete payloads from at most 5,000 rows per invocation. Repeat until UPDATE 0. Measure the query on staging first.
 
