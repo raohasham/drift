@@ -56,7 +56,7 @@ function project(changes: Delta[], where: Filter) {
 
 export class Subscriptions {
   private listeners = new Map<string, Set<Observer>>();
-  private queue: Delta[][] = [];
+  private queue: Array<() => void> = [];
   private active = false;
   private add(name: string, listener: Observer) {
     const set = this.listeners.get(name) ?? new Set<Observer>();
@@ -73,9 +73,13 @@ export class Subscriptions {
     where: Filter,
     listener: (change: Change<Document>) => void,
   ) {
-    return this.add(name, (changes) => {
-      for (const change of project(changes, where)) listener(change);
-    });
+    const observer: Observer = (changes) => {
+      for (const change of project(changes, where)) {
+        if (!this.listeners.get(name)?.has(observer)) break;
+        listener(change);
+      }
+    };
+    return this.add(name, observer);
   }
   subscribe(
     name: string,
@@ -111,31 +115,33 @@ export class Subscriptions {
     return stop;
   }
   notify = (changes: Delta[]) => {
-    if (!changes.length) return;
-    this.queue.push(changes);
-    if (this.active) return;
-    this.active = true;
-    try {
-      for (const batch of this.queue) {
-        const grouped = new Map<string, Delta[]>();
-        for (const change of batch) {
-          const group = grouped.get(change.name) ?? [];
-          group.push(change);
-          grouped.set(change.name, group);
-        }
-        for (const [name, deltas] of grouped) {
-          const set = this.listeners.get(name);
-          if (!set) continue;
-          for (const listener of [...set]) {
-            if (!set.has(listener)) continue;
-            try {
-              listener(deltas);
-            } catch (error) {
-              process.emitWarning(String(error));
-            }
+    // Nested writes commit immediately. Capture recipients now so a later
+    // subscription never replays changes already in its initial snapshot.
+    const grouped = new Map<string, Delta[]>();
+    for (const change of changes) {
+      const group = grouped.get(change.name) ?? [];
+      group.push(change);
+      grouped.set(change.name, group);
+    }
+    for (const [name, deltas] of grouped) {
+      const set = this.listeners.get(name);
+      if (!set) continue;
+      const recipients = [...set];
+      this.queue.push(() => {
+        for (const listener of recipients) {
+          if (!set.has(listener)) continue;
+          try {
+            listener(deltas);
+          } catch (error) {
+            process.emitWarning(String(error));
           }
         }
-      }
+      });
+    }
+    if (this.active || !this.queue.length) return;
+    this.active = true;
+    try {
+      for (const deliver of this.queue) deliver();
     } finally {
       this.active = false;
       this.queue = [];
