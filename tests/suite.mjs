@@ -238,6 +238,35 @@ try {
     },
   );
   await check(
+    "documents with embedded NUL survive replay, update and deletion",
+    async () => {
+      const first = write({ nested: { text: "a\u0000b" } });
+      const initial = await request([first]);
+      assert.deepEqual(initial.events.at(-1).write, first);
+      assert.deepEqual(await request([first]), initial);
+      const edit = {
+        ...write({ text: "updated" }),
+        id: first.id,
+        base: first.mutation,
+      };
+      const remove = { ...write(null), id: first.id, base: edit.mutation };
+      const result = await request([edit, remove], {
+        cursor: initial.through,
+        anchor: first.mutation,
+      });
+      assert.deepEqual(
+        result.events.map((event) => event.accepted),
+        [true, true],
+      );
+      const reuse = { ...write({}), id: first.id, base: remove.mutation };
+      const retry = await request([reuse], {
+        cursor: result.through,
+        anchor: remove.mutation,
+      });
+      assert.equal(retry.events[0].accepted, false);
+    },
+  );
+  await check(
     "server SIGKILL, offline writes, recovery and device attribution",
     async () => {
       const db = await connect(cashier);
