@@ -17,6 +17,14 @@ These public reports describe failure modes in specific versions or configuratio
 
 [Network tests](../tests/failures.mjs) use a WebSocket proxy between the SDK and the real Rust service. [Storage tests](../tests/edge.mjs) inject SQLite transaction errors and malformed replies. The SQLite trigger simulates an aborted transaction. Hardware failure and filesystem corruption require separate recovery drills.
 
+## Regressions reported against Drift
+
+| Issue | Reproduction and expected behavior |
+| --- | --- |
+| [#1](https://github.com/raohasham/drift/issues/1) | Store an array or object alongside its serialized text. In both execution modes, equality queries and paginated reads must return only the requested string. |
+| [#3](https://github.com/raohasham/drift/issues/3) | Add observers inside a callback after two nested writes. Their first view includes both writes and never rewinds. Unsubscribing during a page prevents further delivery. |
+| [#4](https://github.com/raohasham/drift/issues/4) | Lose the acknowledgement for a string containing a NUL character, reopen offline, edit it and insert another record. Replay must reuse the first receipt, confirm both subsequent writes, preserve the full string on a fresh client and allow deletion. |
+
 ## Running the checks
 
 The transport test generates temporary certificates with the OpenSSL CLI. It first connects to an untrusted endpoint, then reopens the same file through a trusted TLS proxy with a 100 ms response delay. It requires 65 distinct accepted receipts and compares a fresh replica to the original. The temporary trust configuration only applies to the test processes.

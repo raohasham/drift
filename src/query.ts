@@ -115,6 +115,7 @@ export class Subscriptions {
     return stop;
   }
   notify = (changes: Delta[]) => {
+    if (!changes.length || !this.listeners.size) return;
     const grouped = new Map<string, Delta[]>();
     for (const change of changes) {
       const group = grouped.get(change.name) ?? [];

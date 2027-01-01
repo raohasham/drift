@@ -76,7 +76,9 @@ A version mismatch already visible in SQLite rejects the call before queueing. W
 | subscribe(listener) | Initial array followed by new arrays when matches change. Returns an unsubscribe function. |
 | onChange(listener) | Future changes only. Returns an unsubscribe function. |
 
-Filters accept up to eight top-level scalar fields. Use ASCII identifiers up to 63 characters beginning with a letter or underscore. JSON null differs from an absent field. True differs from 1. SQLite builds reusable expression indexes when reading filtered rows. Index creation can take time on a large file. Keep the set of queried fields bounded. Pages reflect local state when read, so concurrent insertions before the cursor require a refresh.
+Filters accept up to eight top-level scalar fields. Use ASCII identifiers up to 63 characters beginning with a letter or underscore. JSON null differs from an absent field. True differs from 1. String equality requires a JSON string, so filtering for `"[]"` excludes an empty array. SQLite builds reusable expression indexes when reading filtered rows. Index creation can take time on a large file. Keep the set of queried fields bounded. Pages reflect local state when read, so concurrent insertions before the cursor require a refresh.
+
+A subscription starts at the current visible state. If a callback saves versions 2 and 3, registers a snapshot listener and then saves version 4, the new listener sees 3 followed by 4. An onChange listener registered at the same point receives only 4. Unsubscribing during a callback stops delivery of the remaining changes in that page.
 
 A change contains type, id and row. An item entering a filter produces insert, a matching edit produces update and a departure produces delete with a null row. Reconciliation can reverse an optimistic change. A replication page emits the net visible change per record. An acknowledgement that leaves the visible version unchanged produces no redundant event. Treat snapshots as immutable. Full arrays still incur copying and worker messaging costs. Choose onChange for large views.
 

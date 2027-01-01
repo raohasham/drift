@@ -43,6 +43,8 @@ The cursor records a feed position. Zero pending means the current queue has dra
 
 Protocol v3 uses /v3/{app}. Pause writes, drain older queues where possible, close clients and back up both databases. Apply src/schema.sql, add explicit read grants to every registry entry and upgrade the service and SDKs together. Older clients require their existing service until cutover. Never point two versions at the same local file. A rollback requires a coordinated restore and reconciliation of subsequent changes.
 
+If a device repeatedly disconnected after saving a string containing U+0000, upgrade every service instance before retrying. The service reads the stored JSON directly to identify deletions. Existing payloads and pending mutations can be replayed without a data migration for this fix. Confirm the affected mutation IDs and check that unrelated writes have drained.
+
 For an unchanged scope, reuse the same file and PostgreSQL history. On first open, SQLite materializes the visible documents and creates local receipt and review tables. Allow disk space and migration time proportional to the local data. Confirmations are available for writes reconciled by v3. Old completed writes do not gain retroactive receipts. Audit existing documents for reserved fields before upgrading.
 
 For a narrower or wider grant, create a new file and let it bootstrap. A v2 database contains the previous application's full history and cannot safely be handed to a restricted client. Revoking permissions prevents future reads after reconnect. It cannot erase data already downloaded. Control cached data separately with filesystem permissions, encryption and device lifecycle management.

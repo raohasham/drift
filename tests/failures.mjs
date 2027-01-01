@@ -263,3 +263,56 @@ test(
     assert.deepEqual(await fresh.table.all(), await resumed.table.all());
   },
 );
+
+test(
+  "a lost reply for a NUL-containing record can replay with an offline edit and an unrelated write",
+  integration,
+  async (t) => {
+    const open = fixture(t);
+    let held;
+    const proxy = await bridge(t, (message) => {
+      if (message.page.through) held = message;
+      else message.deliver();
+    });
+    const first = await open("writer", proxy);
+    const original = await first.table.insert({ label: "before\u0000after" });
+    await until(() => held);
+    first.control.close();
+    held.destroy();
+
+    const offline = await open("writer", "");
+    const updated = await offline.table.replace(original.id, {
+      label: "edited\u0000label",
+    });
+    const independent = await offline.table.insert({ label: "independent" });
+    assert.equal(offline.control.status().pending, 3);
+    offline.control.close();
+
+    const resumed = await open("writer");
+    const receipts = await Promise.all(
+      [original, updated, independent].map((write) =>
+        resumed.control.confirm(write.mutationId),
+      ),
+    );
+    assert.ok(receipts.every((receipt) => receipt.status === "accepted"));
+    assert.equal(receipts[0].seq, held.page.through);
+    assert.equal(new Set(receipts.map((receipt) => receipt.seq)).size, 3);
+    assert.equal(resumed.control.status().pending, 0);
+    assert.equal(resumed.control.status().conflicts, 0);
+
+    const reader = await open("reader");
+    await until(async () => (await reader.table.all()).length === 2);
+    assert.deepEqual(await reader.table.all(), await resumed.table.all());
+    assert.deepEqual(
+      await reader.table.where({ label: "edited\u0000label" }).all(),
+      [{ id: original.id, label: "edited\u0000label" }],
+    );
+    assert.deepEqual(await reader.table.where({ label: "edited" }).all(), []);
+    const removed = await reader.table.delete(original.id);
+    assert.equal((await removed.confirmed()).status, "accepted");
+    await until(
+      async () => (await resumed.table.get(original.id)) === undefined,
+    );
+    assert.deepEqual(await resumed.table.all(), [independent]);
+  },
+);

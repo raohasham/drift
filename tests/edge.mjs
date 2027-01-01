@@ -393,29 +393,34 @@ test("receipt tracking crosses page boundaries without accepting an unrelated fi
   }
 });
 
-test("new observers skip writes already committed inside an earlier listener", async (t) => {
-  const db = await drift.connect("pos", { url: "", file: ":memory:" });
-  t.after(() => db.$drift.close());
-  const original = [],
-    snapshots = [],
-    changes = [],
-    edits = [];
-  db.orders.onChange(({ type, id, row }) => {
-    original.push(row.total);
-    if (type !== "insert") return;
-    edits.push(db.orders.replace(id, { total: 2 }));
-    edits.push(db.orders.replace(id, { total: 3 }));
-    db.orders.subscribe((rows) => snapshots.push(rows[0].total));
-    db.orders.onChange((event) => changes.push(event.row.total));
-    edits.push(db.orders.replace(id, { total: 4 }));
-  });
-  await db.orders.insert({ total: 1 });
-  await Promise.all(edits);
-  assert.deepEqual(original, [1, 2, 3, 4]);
-  assert.deepEqual(snapshots, [3, 4]);
-  assert.deepEqual(changes, [4]);
-});
-
+for (const mode of ["connect", "connectWorker"]) {
+  test(
+    mode +
+      " new observers skip writes already committed inside an earlier listener",
+    async (t) => {
+      const db = await drift[mode]("workspace", { url: "", file: ":memory:" });
+      t.after(() => db.$drift.close());
+      const original = [],
+        snapshots = [],
+        changes = [],
+        edits = [];
+      db.orders.onChange(({ type, id, row }) => {
+        original.push(row.total);
+        if (type !== "insert") return;
+        edits.push(db.orders.replace(id, { total: 2 }));
+        edits.push(db.orders.replace(id, { total: 3 }));
+        db.orders.subscribe((rows) => snapshots.push(rows[0].total));
+        db.orders.onChange((event) => changes.push(event.row.total));
+        edits.push(db.orders.replace(id, { total: 4 }));
+      });
+      await db.orders.insert({ total: 1 });
+      await Promise.all(edits);
+      assert.deepEqual(original, [1, 2, 3, 4]);
+      assert.deepEqual(snapshots, [3, 4]);
+      assert.deepEqual(changes, [4]);
+    },
+  );
+}
 test("stopping during a page skips its remaining changes", () => {
   const subscriptions = new Subscriptions();
   const seen = [];
