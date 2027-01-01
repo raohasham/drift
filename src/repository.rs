@@ -35,6 +35,12 @@ impl Head {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct StoredHead {
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    data: Option<serde::de::IgnoredAny>,
+}
+
 struct Lookup {
     seq: Option<i64>,
     digest: Option<Vec<u8>>,
@@ -78,10 +84,15 @@ impl Repository {
                 Lookup {
                     seq: row.try_get(1)?,
                     digest: row.try_get(2)?,
-                    head: match (row.try_get(3)?, row.try_get(4)?) {
+                    head: match (row.try_get(3)?, row.try_get::<_, Option<&str>>(4)?) {
                         (None, None) => Head::Vacant,
-                        (Some(_), Some(true)) => Head::Deleted,
-                        (Some(id), Some(false)) => Head::Active(id),
+                        (Some(id), Some(payload)) => {
+                            if serde_json::from_str::<StoredHead>(payload)?.data.is_none() {
+                                Head::Deleted
+                            } else {
+                                Head::Active(id)
+                            }
+                        }
                         _ => anyhow::bail!("inconsistent record head"),
                     },
                 },
