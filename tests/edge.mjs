@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { drift } from "../dist/index.js";
 import { Store } from "../dist/store.js";
+import { Subscriptions } from "../dist/query.js";
 
 function file(t) {
   const root = mkdtempSync(tmpdir() + "/drift-edge-");
@@ -390,4 +391,44 @@ test("receipt tracking crosses page boundaries without accepting an unrelated fi
   } finally {
     store.close();
   }
+});
+
+test("new observers skip writes already committed inside an earlier listener", async (t) => {
+  const db = await drift.connect("pos", { url: "", file: ":memory:" });
+  t.after(() => db.$drift.close());
+  const original = [],
+    snapshots = [],
+    changes = [],
+    edits = [];
+  db.orders.onChange(({ type, id, row }) => {
+    original.push(row.total);
+    if (type !== "insert") return;
+    edits.push(db.orders.replace(id, { total: 2 }));
+    edits.push(db.orders.replace(id, { total: 3 }));
+    db.orders.subscribe((rows) => snapshots.push(rows[0].total));
+    db.orders.onChange((event) => changes.push(event.row.total));
+    edits.push(db.orders.replace(id, { total: 4 }));
+  });
+  await db.orders.insert({ total: 1 });
+  await Promise.all(edits);
+  assert.deepEqual(original, [1, 2, 3, 4]);
+  assert.deepEqual(snapshots, [3, 4]);
+  assert.deepEqual(changes, [4]);
+});
+
+test("stopping during a page skips its remaining changes", () => {
+  const subscriptions = new Subscriptions();
+  const seen = [];
+  const stop = subscriptions.onChange("orders", {}, ({ id }) => {
+    seen.push(id);
+    stop();
+  });
+  subscriptions.notify(
+    ["one", "two"].map((id) => ({
+      name: "orders",
+      id,
+      after: { data: { id } },
+    })),
+  );
+  assert.deepEqual(seen, ["one"]);
 });
