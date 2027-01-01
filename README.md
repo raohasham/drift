@@ -8,10 +8,10 @@ Drift works wherever you need a local working copy. A desktop editor can save dr
 
 ## Install the beta
 
-Use Node.js 24 or newer. The [versioned beta release](https://github.com/raohasham/drift/releases/tag/v0.4.0-beta.1) includes an installable SDK tarball.
+Use Node.js 24 or newer. The [versioned beta release](https://github.com/raohasham/drift/releases/tag/v0.4.0-beta.1) links to an installable SDK tarball.
 
 ```sh
-npm install https://github.com/raohasham/drift/releases/download/v0.4.0-beta.1/raohasham-drift-0.4.0-beta.1.tgz
+npm install https://raw.githubusercontent.com/raohasham/drift/dist/v0.4.0-beta.1/raohasham-drift-0.4.0-beta.1.tgz
 ```
 
 Import `drift` from `@raohasham/drift` in installed applications. The examples below use the source checkout. Run `npm run docs` to generate the standalone documentation in `site/dist`.
