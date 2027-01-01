@@ -10,7 +10,7 @@ The service fetches receipts and current heads for a batch in one query, evaluat
 
 ## Exchange
 
-Connect to `/v3/{app}` with an Authorization bearer header. Keep one request in flight per socket. An idle client polls every ten seconds. A JSON null from the server signals a possible change and is never an acknowledgement. Hints are process-local. Polling catches changes from other service instances.
+Connect to `/v3/{app}` with an Authorization bearer header. Keep one request in flight per socket. An idle client polls every ten seconds. A JSON null from the server signals a possible change and is never an acknowledgement. A committed PostgreSQL transaction sends an application-level notification to listening service instances. Hints carry no document or credential data. Clients also poll to recover from missed hints.
 
 ```json
 {
@@ -34,7 +34,7 @@ Transport limits are 32 writes per request, 512 KiB inbound on the service and 5
 
 ## Selective bootstrap
 
-The service authenticates the device, validates the requested collections against read grants and computes a sorted scope. Each response carries that scope. The client pins it alongside its checkpoint and returns it on future requests. PostgreSQL filters feed, anchor and snapshot queries by the effective set. Process-wide change hints contain no documents. Timing and gaps between global sequence numbers can reveal activity elsewhere in the application.
+The service authenticates the device, validates the requested collections against read grants and computes a sorted scope. A record restriction adds a fingerprint of the sorted record IDs to that scope. Each response carries that scope. The client pins it alongside its checkpoint and returns it on future requests. PostgreSQL filters feed, anchor and snapshot queries by the effective set. Process-wide change hints contain no documents. Timing and gaps between global sequence numbers can reveal activity elsewhere in the application.
 
 A new client with no pending mutations starts with snapshot set to "0". PostgreSQL chooses the highest accepted sequence visible to the device as a fixed upper bound. Each page selects the newest accepted version of each record as of that bound, including tombstones, in ascending sequence order. The SDK holds new local writes until bootstrap completes and follows immediately with a normal pull. Later mutations appear in the live feed. An interrupted client can resume by replaying forward from its last committed page. A fresh file with preexisting offline work starts with regular replay so that its previous acknowledgements remain observable.
 

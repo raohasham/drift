@@ -5,6 +5,7 @@ import { mutation, sequence } from "./protocol.js";
 
 export const options = z.strictObject({
   file: z.string().optional(),
+  maxLocalBytes: z.int().positive().optional(),
   identity: z
     .string()
     .min(1)

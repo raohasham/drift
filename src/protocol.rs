@@ -60,6 +60,7 @@ pub enum Reject {
     Read,
     History,
     Collision,
+    Full,
 }
 
 impl Reject {
@@ -70,6 +71,7 @@ impl Reject {
             Self::Read => "read_forbidden",
             Self::History => "history_mismatch",
             Self::Collision => "mutation_collision",
+            Self::Full => "history_full",
         }
     }
 }

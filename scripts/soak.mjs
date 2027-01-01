@@ -13,6 +13,8 @@ const {
 assert.ok(app?.startsWith("load-") && token, "Use a fresh load-* application");
 const seconds = Number(process.argv[2] ?? 3600);
 const size = Number(process.argv[3] ?? 6);
+const pause = Number(process.argv[4] ?? 150);
+assert.ok(Number.isSafeInteger(pause) && pause >= 0 && pause <= 10000);
 assert.ok(
   Number.isSafeInteger(seconds) &&
     seconds > 0 &&
@@ -25,6 +27,15 @@ const clients = [];
 const expected = new Map();
 const recent = [];
 const start = Date.now();
+let lastRound = start;
+function checkContinuity() {
+  const now = Date.now();
+  assert.ok(
+    now >= lastRound && now - lastRound <= 60000,
+    "Clock change or test interrupted for longer than 60 seconds",
+  );
+  lastRound = now;
+}
 const run = randomUUID();
 const collection = "records_" + run.replaceAll("-", "");
 let rounds = 0,
@@ -102,10 +113,12 @@ try {
     assert.ok(receipts.every((r) => r.status === "accepted"));
     writes += sent.length;
     rounds++;
+    checkContinuity();
     if (rounds % 10 === 0) {
       await verify();
       console.log(
         JSON.stringify({
+          seconds: (Date.now() - start) / 1000,
           rounds,
           writes,
           checks,
@@ -113,9 +126,10 @@ try {
         }),
       );
     }
-    await sleep(150);
+    await sleep(pause);
   }
   await verify();
+  checkContinuity();
   console.log(
     JSON.stringify({
       seconds: (Date.now() - start) / 1000,

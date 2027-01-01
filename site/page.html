@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>@title · Drift Docs</title>
+    <link rel="stylesheet" href="theme.css" />
+    <script src="ui.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="index.html"
+        ><svg
+          width="34"
+          height="34"
+          viewBox="0 0 36 36"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect width="36" height="36" rx="10" fill="#2655dc" />
+          <path d="M7 13 17 7l12 6-12 6z" fill="white" />
+          <path
+            d="m8 19 9 5 11-5M8 24l9 5 11-5"
+            stroke="#ADDDFF"
+            stroke-width="2.4"
+            stroke-linejoin="round"
+          /></svg
+        >Drift <span>Docs</span></a
+      >
+      <div class="search">
+        <input
+          type="search"
+          placeholder="Search the guides"
+          aria-label="Search sections"
+          autocomplete="off"
+        /><kbd>/</kbd>
+        <div class="results" hidden></div>
+      </div>
+      <a class="repo" href="https://github.com/raohasham/drift">GitHub</a>
+    </header>
+    <main>
+      <nav aria-label="Guides">
+        <strong>Documentation</strong>@menu<small>v@version</small>
+      </nav>
+      <article>@body</article>
+      <aside><strong>On this page</strong>@toc</aside>
+    </main>
+  </body>
+</html>

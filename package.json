@@ -1,6 +1,6 @@
 {
   "name": "@raohasham/drift",
-  "version": "0.3.0",
+  "version": "0.4.0-beta.1",
   "description": "Offline SQLite collections with PostgreSQL replication",
   "main": "./dist/index.js",
   "scripts": {
@@ -9,11 +9,14 @@
     "prepack": "npm run build",
     "test:integration": "npm run build && cargo test --release --locked && cargo build --release --locked && node tests/suite.mjs",
     "load": "node scripts/load.mjs",
-    "check": "prettier --check src/*.ts scripts/*.mjs tests/*.mjs dashboard/* && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings",
+    "check": "prettier --check src/*.ts scripts/*.mjs bin/*.mjs tests/*.mjs dashboard/* && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings",
     "dev": "node scripts/dev.mjs && docker compose up --build",
     "soak": "node scripts/soak.mjs",
     "bench:subscriptions": "node scripts/subscriptions.mjs",
-    "test:restore": "node --env-file=.drift/client.env scripts/restore.mjs"
+    "test:restore": "node --env-file=.drift/client.env scripts/restore.mjs",
+    "test:failover": "node scripts/failover.mjs",
+    "scale": "node scripts/scale.mjs",
+    "docs": "node scripts/docs.mjs"
   },
   "repository": {
     "type": "git",
@@ -33,6 +36,7 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/ws": "^8.18.2",
+    "marked": "^17.0.6",
     "pg": "^8.23.1",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3"
@@ -40,9 +44,13 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "dashboard"
+    "dashboard",
+    "bin"
   ],
   "engines": {
     "node": ">=24"
+  },
+  "bin": {
+    "drift-local": "bin/drift-local.mjs"
   }
 }

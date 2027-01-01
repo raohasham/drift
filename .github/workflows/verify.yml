@@ -33,6 +33,12 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:integration
+      - run: npm run docs
+      - run: npm audit --omit=dev
+      - name: Rehearse a database failover
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          npm run test:failover
       - name: Verify offline replay across eight databases
         run: |
           export DRIFT_APP=load-ci DRIFT_TOKEN="$(openssl rand -hex 32)"

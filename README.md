@@ -4,7 +4,17 @@
 
 Drift works wherever you need a local working copy. A desktop editor can save drafts during a network outage. A field application can record observations and sync them later. A background process can follow a single collection. You choose the documents, the access rules and how to handle competing edits.
 
-[SDK and receipts](docs/sdk.md) · [Replication protocol](docs/protocol.md) · [Deployment](docs/operations.md) · [Benchmarks](docs/performance.md) · [Failure tests](docs/reliability.md)
+[SDK and receipts](docs/sdk.md) · [Replication protocol](docs/protocol.md) · [Deployment](docs/operations.md) · [Recovery](docs/recovery.md) · [Benchmarks](docs/performance.md) · [Failure tests](docs/reliability.md)
+
+## Install the beta
+
+Use Node.js 24 or newer. The [versioned beta release](https://github.com/raohasham/drift/releases/tag/v0.4.0-beta.1) includes an installable SDK tarball.
+
+```sh
+npm install https://github.com/raohasham/drift/releases/download/v0.4.0-beta.1/raohasham-drift-0.4.0-beta.1.tgz
+```
+
+Import `drift` from `@raohasham/drift` in installed applications. The examples below use the source checkout. Run `npm run docs` to generate the standalone documentation in `site/dist`.
 
 ## Try it offline
 
@@ -47,6 +57,10 @@ try {
 
 A receipt identifies one mutation. An accepted write has a server sequence number. A rejection includes a reason. A timeout leaves the write queued or awaiting its receipt. Save the mutation ID and check again with `db.$drift.confirm(id)`, including after a process restart.
 
+## Run the examples
+
+Run `node examples/field-notes.mjs` offline, then repeat with `node --env-file=.drift/client.env examples/field-notes.mjs` to reopen and sync. Run `node --env-file=.drift/client.env examples/reservation.mjs` against the disposable Compose service to see two clients claim the same slot. Exactly one succeeds. Both clients must agree on the outcome.
+
 ## Choose the right subscription
 
 ```ts
@@ -73,10 +87,10 @@ Open the private loopback URL on the same machine. Follow queue depth, filter pe
 
 ## Understand the guarantees
 
-- Each application has an ordered PostgreSQL feed. The service enforces collection read and write grants. A client can narrow its selection further with the collections option.
+- Each application has an ordered PostgreSQL feed. The service enforces collection grants and optional record allowlists. A client can narrow its selection further with the collections option.
 - Updates use version checks. Competing offline writes can be rejected after reconnecting. Inspect conflicts and denied writes separately. Independent authorized writes continue syncing.
 - One database file belongs to one application and replication scope. For multi-account apps, use separate files and set the [identity option](docs/sdk.md#connections) from first use.
-- Transactions cover local persistence and replication checkpoints. Cross-document business operations, external side effects and row-level authorization remain application concerns.
+- Transactions cover local persistence and replication checkpoints. Cross-document business operations, external side effects and dynamic ownership policies remain application concerns.
 - This release uses protocol v3. Upgrade the service, grants and clients together using the [migration guide](docs/operations.md).
 
 ## Develop and test

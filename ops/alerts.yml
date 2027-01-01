@@ -1,0 +1,27 @@
+groups:
+  - name: drift
+    rules:
+      - alert: DriftNotificationsUnavailable
+        expr: drift_notification_connected == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Drift has fallen back to polling on {{ $labels.instance }}"
+      - alert: DriftPoolBacklog
+        expr: drift_pool_waiting > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Drift requests are waiting for PostgreSQL connections"
+      - alert: DriftSessionPressure
+        expr: drift_sessions >= 115
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Drift is approaching its session limit"
+      - alert: DriftExchangeFailures
+        expr: increase(drift_exchange_errors_total[5m]) > 10
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Repeated replication errors on {{ $labels.instance }}"

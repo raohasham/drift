@@ -53,6 +53,7 @@ export async function connect<S extends Schema = Record<string, Document>>(
     settings.file ?? app + ".sqlite",
     app,
     settings.identity,
+    settings.maxLocalBytes,
   );
   const subscriptions = new Subscriptions();
   const confirm = (id: string, timeoutMs?: number) =>
@@ -174,3 +175,4 @@ export async function connect<S extends Schema = Record<string, Document>>(
   return expose<S, Controls>(control, collection);
 }
 export { dashboard } from "./dashboard.js";
+export { inspectFile, copyVerifiedFile } from "./maintenance.js";

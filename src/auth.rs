@@ -1,8 +1,9 @@
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, env, fs};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,6 +12,23 @@ pub struct Device {
     sha256: String,
     read: Vec<String>,
     write: Vec<String>,
+    #[serde(default, deserialize_with = "record_ids")]
+    pub records: Option<Vec<Uuid>>,
+}
+
+fn record_ids<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Uuid>>, D::Error> {
+    let mut ids = Vec::<Uuid>::deserialize(deserializer)?;
+    if ids.is_empty()
+        || ids.len() > 512
+        || ids
+            .iter()
+            .any(|id| id.get_version_num() != 4 || id.get_variant() != uuid::Variant::RFC4122)
+    {
+        return Err(serde::de::Error::custom("expected 1 to 512 UUIDv4 records"));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(Some(ids))
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -32,8 +50,22 @@ impl Device {
         scope.dedup();
         Some(scope)
     }
-    pub fn permits(&self, collection: &str) -> bool {
-        self.write.iter().any(|s| s == "*" || s == collection)
+    pub fn identity(&self, scope: &[String]) -> String {
+        let mut selection = scope.join(",");
+        if let Some(ids) = &self.records {
+            let mut hash = Sha256::new();
+            for id in ids {
+                hash.update(id.as_bytes())
+            }
+            selection.push_str(&format!("#{:x}", hash.finalize()));
+        }
+        selection
+    }
+    pub fn permits(&self, collection: &str, record: Uuid) -> bool {
+        self.records
+            .as_ref()
+            .is_none_or(|ids| ids.binary_search(&record).is_ok())
+            && self.write.iter().any(|s| s == "*" || s == collection)
     }
 }
 
@@ -54,6 +86,7 @@ impl Registry {
             );
             vec![Device {
                 name: "development".into(),
+                records: None,
                 sha256: format!("{:x}", Sha256::digest(token)),
                 read: vec!["*".into()],
                 write: vec!["*".into()],

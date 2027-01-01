@@ -71,14 +71,42 @@ export class Store {
     }
     return statement;
   }
-  constructor(file: string, app: string, identity?: string) {
+  constructor(
+    file: string,
+    app: string,
+    identity?: string,
+    maxLocalBytes?: number,
+  ) {
     this.db = new DatabaseSync(file);
     try {
+      const version = this.prepare("PRAGMA user_version").get()?.[
+        "user_version"
+      ];
+      if (version !== 0 && version !== 1)
+        throw Error("Unsupported Drift SQLite schema");
+      if (maxLocalBytes !== undefined) {
+        const size = Number(
+          this.prepare("PRAGMA page_size").get()?.["page_size"],
+        );
+        const limit = Math.floor(
+          z.int().positive().parse(maxLocalBytes) / size,
+        );
+        if (limit < 1 || limit > 4294967294)
+          throw RangeError("Invalid SQLite page budget");
+        const applied = this.prepare("PRAGMA max_page_count=" + limit).get()?.[
+          "max_page_count"
+        ];
+        if (applied !== limit)
+          throw RangeError("SQLite file exceeds maxLocalBytes");
+      }
       this.db.exec(`
  PRAGMA busy_timeout=250;
  PRAGMA locking_mode=EXCLUSIVE;
  PRAGMA journal_mode=WAL;
  PRAGMA synchronous=FULL;
+ `);
+      this.atomic(() => {
+        this.db.exec(`
  CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),app TEXT,cursor TEXT);
  CREATE TABLE IF NOT EXISTS heads(collection TEXT,id TEXT,body TEXT,PRIMARY KEY(collection,id));
  CREATE TABLE IF NOT EXISTS pending(position INTEGER PRIMARY KEY,mutation TEXT UNIQUE,collection TEXT,id TEXT,body TEXT);
@@ -91,16 +119,15 @@ export class Store {
  SELECT collection,id,body FROM heads h WHERE NOT EXISTS(SELECT 1 FROM pending p WHERE p.collection=h.collection AND p.id=h.id)
  UNION ALL SELECT collection,id,body FROM pending WHERE position IN (SELECT max(position) FROM pending GROUP BY collection,id);
  `);
-      if (
-        !this.db
-          .prepare(
-            "SELECT 1 FROM pragma_table_info('meta') WHERE name='anchor'",
-          )
-          .get()
-      ) {
-        this.db.exec("ALTER TABLE meta ADD COLUMN anchor TEXT");
-      }
-      this.atomic(() => {
+        if (
+          !this.db
+            .prepare(
+              "SELECT 1 FROM pragma_table_info('meta') WHERE name='anchor'",
+            )
+            .get()
+        ) {
+          this.db.exec("ALTER TABLE meta ADD COLUMN anchor TEXT");
+        }
         const created = this.prepare(
           "INSERT OR IGNORE INTO meta(singleton,app,cursor) VALUES(1,?,?)",
         ).run(app, "0").changes;
@@ -115,21 +142,20 @@ export class Store {
           throw Error(
             "SQLite identity mismatch. Use a separate file for this identity",
           );
-      });
-      if (this.db.prepare("SELECT app FROM meta").get()?.["app"] !== app)
-        throw Error("SQLite file belongs to another app");
-      if (
-        !this.prepare(
-          "SELECT 1 FROM sqlite_schema WHERE name='documents'",
-        ).get()
-      ) {
-        this.atomic(() =>
+        if (this.db.prepare("SELECT app FROM meta").get()?.["app"] !== app)
+          throw Error("SQLite file belongs to another app");
+        if (
+          !this.prepare(
+            "SELECT 1 FROM sqlite_schema WHERE name='documents'",
+          ).get()
+        ) {
           this.db.exec(`
        CREATE TABLE documents(collection TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(collection,id)) WITHOUT ROWID;
        INSERT INTO documents SELECT collection,id,body FROM visible WHERE json_type(body,'$.data')='object';
-       `),
-        );
-      }
+       `);
+        }
+        if (version === 0) this.db.exec("PRAGMA user_version=1");
+      });
     } catch (error) {
       this.close();
       throw error;

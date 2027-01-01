@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, truncateSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { drift } from "../dist/index.js";
+import { drift, inspectFile, copyVerifiedFile } from "../dist/index.js";
 import { Store } from "../dist/store.js";
 import { Subscriptions } from "../dist/query.js";
 
@@ -436,4 +436,96 @@ test("stopping during a page skips its remaining changes", () => {
     })),
   );
   assert.deepEqual(seen, ["one"]);
+});
+
+for (const mode of ["connect", "connectWorker"]) {
+  test(
+    mode +
+      " rolls back SQLITE_FULL and reopens without losing the earlier pending write",
+    async (t) => {
+      const path = file(t);
+      const db = await drift[mode]("budget", {
+        url: "",
+        file: path,
+        maxLocalBytes: 128 * 1024,
+      });
+      const original = await db.notes.insert({ text: "durable" });
+      await assert.rejects(
+        db.notes.insert({ text: "x".repeat(56000) }),
+        /full/i,
+      );
+      assert.deepEqual(await db.notes.all(), [original]);
+      assert.equal((await db.$drift.status()).pending, 1);
+      await db.$drift.close();
+      const resumed = await drift[mode]("budget", {
+        url: "",
+        file: path,
+        maxLocalBytes: 512 * 1024,
+      });
+      t.after(() => resumed.$drift.close());
+      assert.equal(
+        (await resumed.$drift.pending())[0].mutation,
+        original.mutationId,
+      );
+      await resumed.notes.insert({ text: "x".repeat(56000) });
+      assert.equal((await resumed.$drift.status()).pending, 2);
+    },
+  );
+}
+
+test("verified backup recovers queued edits from a corrupt local file and never replaces a destination", async (t) => {
+  const path = file(t);
+  const db = await drift.connect("field", {
+    file: path,
+    url: "",
+    identity: "account",
+  });
+  const first = await db.notes.insert({ text: "before" });
+  const last = await db.notes.replace(first.id, { text: "latest" });
+  db.$drift.close();
+  const copy = path + ".bak";
+  assert.equal((await copyVerifiedFile(path, copy)).pending, 2);
+  await assert.rejects(copyVerifiedFile(path, copy), /exists/);
+  const damaged = new DatabaseSync(path);
+  damaged.exec("DELETE FROM documents");
+  damaged.close();
+  assert.throws(() => inspectFile(path), /projection/);
+  await assert.rejects(copyVerifiedFile(path, path + ".bad"), /projection/);
+  assert.equal(existsSync(path + ".bad"), false);
+  truncateSync(path, 100);
+  assert.throws(() => inspectFile(path));
+  const restored = path + ".restored";
+  assert.equal((await copyVerifiedFile(copy, restored)).pending, 2);
+  const recovered = await drift.connect("field", {
+    file: restored,
+    url: "",
+    identity: "account",
+  });
+  t.after(() => recovered.$drift.close());
+  assert.deepEqual(
+    recovered.$drift.pending().map((w) => w.mutation),
+    [first.mutationId, last.mutationId],
+  );
+  assert.equal((await recovered.notes.get(first.id)).text, "latest");
+});
+
+test("an unknown future SQLite schema is rejected before migration", async (t) => {
+  const path = file(t);
+  const fileDb = new DatabaseSync(path);
+  fileDb.exec("PRAGMA user_version=42");
+  fileDb.close();
+  await assert.rejects(
+    drift.connect("workspace", { url: "", file: path }),
+    /Unsupported Drift SQLite schema/,
+  );
+  const check = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(check.prepare("PRAGMA user_version").get().user_version, 42);
+    assert.equal(
+      check.prepare("SELECT count(*) n FROM sqlite_schema").get().n,
+      0,
+    );
+  } finally {
+    check.close();
+  }
 });

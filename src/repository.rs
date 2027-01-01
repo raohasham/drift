@@ -1,3 +1,4 @@
+use crate::auth::Device;
 use crate::protocol::{Event, Mutation, PAGE, Reject, Request, Response};
 use anyhow::{Result, ensure};
 use deadpool_postgres::{Pool, Transaction};
@@ -8,6 +9,7 @@ use uuid::Uuid;
 pub struct Repository {
     pub pool: Pool,
     pub app: String,
+    pub max_history_bytes: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +124,13 @@ impl Repository {
         if batch.ids.is_empty() {
             return Ok((through, false));
         }
+        if let Some(limit) = self.max_history_bytes {
+            let bytes: i64 = tx
+                .query_one("SELECT pg_total_relation_size('drift_events')", &[])
+                .await?
+                .try_get(0)?;
+            ensure!(bytes < limit, Reject::Full);
+        }
         let inserted = tx
             .query(
                 include_str!("append.sql"),
@@ -139,12 +148,14 @@ impl Repository {
         for row in inserted {
             through = through.max(row.try_get(0)?)
         }
+        tx.query_one("SELECT pg_notify('drift_changes',$1)", &[&self.app])
+            .await?;
         Ok((through, true))
     }
 
     pub async fn exchange(
         &self,
-        device: &str,
+        device: &Device,
         req: Request,
         cursor: i64,
         selection: Option<Vec<String>>,
@@ -154,8 +165,8 @@ impl Repository {
         if cursor > 0 {
             let anchor = conn
                 .query_opt(
-                    "SELECT mutation FROM drift_events WHERE app=$1 AND seq=$2 AND ($3::text[] IS NULL OR collection=ANY($3))",
-                    &[&self.app, &cursor,&selection],
+                    "SELECT mutation FROM drift_events WHERE app=$1 AND seq=$2 AND ($3::text[] IS NULL OR collection=ANY($3)) AND ($4::uuid[] IS NULL OR record=ANY($4))",
+                    &[&self.app, &cursor,&selection,&device.records],
                 )
                 .await?;
             let found = anchor.map(|r| r.try_get::<_, Uuid>(0)).transpose()?;
@@ -168,7 +179,14 @@ impl Repository {
             let end = fence.parse::<i64>().map_err(|_| Reject::Invalid)?;
             ensure!(end >= cursor, Reject::Invalid);
             if end == 0 {
-                let row=conn.query_one("SELECT COALESCE(max(seq),0) FROM drift_events WHERE app=$1 AND accepted AND ($2::text[] IS NULL OR collection=ANY($2))",&[&self.app,&selection]).await?;
+                let query = if selection.is_some() {
+                    include_str!("fence.sql")
+                } else {
+                    "SELECT COALESCE(max(seq),0) FROM drift_events WHERE app=$1 AND accepted AND ($2::text[] IS NULL OR collection=ANY($2)) AND ($3::uuid[] IS NULL OR record=ANY($3))"
+                };
+                let row = conn
+                    .query_one(query, &[&self.app, &selection, &device.records])
+                    .await?;
                 Some(row.try_get::<_, i64>(0)?)
             } else {
                 Some(end)
@@ -180,24 +198,36 @@ impl Repository {
         let mut changed = false;
         if !req.writes.is_empty() {
             let tx = conn.transaction().await?;
-            let (seq, inserted) = self.append(&tx, device, &req.writes).await?;
+            let (seq, inserted) = self.append(&tx, &device.name, &req.writes).await?;
             ensure!(seq > cursor, Reject::History);
             tx.commit().await?;
             through = Some(seq.to_string());
             changed = inserted;
         }
-        let rows = if let Some(end) = snapshot {
+        let rows = if selection.is_some() || snapshot.is_some() {
+            let query = if selection.is_some() {
+                include_str!("scoped.sql")
+            } else {
+                include_str!("snapshot.sql")
+            };
             conn.query(
-                include_str!("snapshot.sql"),
-                &[&self.app, &cursor, &end, &selection, &(PAGE + 1)],
+                query,
+                &[
+                    &self.app,
+                    &cursor,
+                    &snapshot,
+                    &selection,
+                    &(PAGE + 1),
+                    &device.records,
+                ],
             )
             .await?
         } else {
             conn.query(
                 "SELECT seq,mutation,accepted,payload FROM drift_events
                  WHERE app=$1 AND seq>$2 AND ($3::text[] IS NULL OR collection=ANY($3))
-                 ORDER BY seq LIMIT $4",
-                &[&self.app, &cursor, &selection, &(PAGE + 1)],
+                 AND ($5::uuid[] IS NULL OR record=ANY($5)) ORDER BY seq LIMIT $4",
+                &[&self.app, &cursor, &selection, &(PAGE + 1), &device.records],
             )
             .await?
         };

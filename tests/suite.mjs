@@ -18,14 +18,19 @@ const token = randomBytes(32).toString("hex");
 const reader = randomBytes(32).toString("hex");
 const cashier = randomBytes(32).toString("hex");
 const limited = randomBytes(32).toString("hex");
+const assigned = randomBytes(32).toString("hex");
+const visibleId = randomUUID();
+const hiddenId = randomUUID();
 const devices = [
+  ["assigned", assigned, ["tasks"]],
   ["limited", limited, []],
   ["writer", token, ["*"]],
   ["reader", reader, []],
   ["cashier", cashier, ["orders"]],
 ].map(([name, key, write]) => ({
   name,
-  read: name === "limited" ? ["tasks"] : ["*"],
+  read: ["assigned", "limited"].includes(name) ? ["tasks"] : ["*"],
+  records: name === "assigned" ? [visibleId] : undefined,
   sha256: createHash("sha256").update(key).digest("hex"),
   write,
 }));
@@ -472,6 +477,72 @@ try {
       const mismatch = await connect(token, file);
       await wait(() => mismatch.$drift.status().state === "blocked");
       assert.equal(mismatch.$drift.status().error, "scope_mismatch");
+    },
+  );
+  await check(
+    "record grants protect bootstrap, incremental reads, writes and checkpoint scope",
+    async () => {
+      const source = await connect();
+      const hidden = await source.tasks.create(hiddenId, { private: true });
+      const visible = await source.tasks.create(visibleId, {
+        label: "allowed",
+      });
+      assert.equal((await visible.confirmed()).status, "accepted");
+      const snapshot = await request([], { snapshot: "0" }, assigned);
+      assert.deepEqual(
+        snapshot.events.map((e) => e.write.id),
+        [visibleId],
+      );
+      const full = await request([], {}, assigned);
+      assert.deepEqual(
+        full.events.map((e) => e.write.id),
+        [visibleId],
+      );
+      const denied = await request(
+        [
+          {
+            ...write({ private: false }),
+            collection: "tasks",
+            id: hiddenId,
+            base: hidden.mutationId,
+          },
+        ],
+        {},
+        assigned,
+      );
+      assert.equal(denied.error, "write_forbidden");
+      const last = await hidden.confirmed();
+      assert.equal(
+        (
+          await request(
+            [],
+            { anchor: hidden.mutationId, cursor: last.seq },
+            assigned,
+          )
+        ).error,
+        "history_mismatch",
+      );
+      const file = root + "/assignment.sqlite";
+      const db = await connect(assigned, file);
+      await wait(async () => !!(await db.tasks.get(visibleId)));
+      assert.equal(await db.tasks.get(hiddenId), undefined);
+      const change = await db.tasks.replace(visibleId, { label: "updated" });
+      assert.equal((await change.confirmed()).status, "accepted");
+      const removed = await source.tasks.delete(hiddenId);
+      assert.equal((await removed.confirmed()).status, "accepted");
+      db.$drift.close();
+      const wider = await connect(limited, file);
+      await wait(() => wider.$drift.status().state === "blocked");
+      assert.equal(wider.$drift.status().error, "scope_mismatch");
+      const delta = await request(
+        [],
+        { cursor: snapshot.events[0].seq, anchor: visible.mutationId },
+        assigned,
+      );
+      assert.deepEqual(
+        delta.events.map((e) => e.mutation),
+        [change.mutationId],
+      );
     },
   );
   const certificate = root + "/loopback.crt";

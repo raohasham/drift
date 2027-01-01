@@ -1,5 +1,28 @@
 # Performance and reliability
 
+## One million records on the 0.4 beta
+
+Two release-mode service processes handled 200 concurrent inline clients on one Linux host with four CPU cores and 16 GiB of memory. The test loaded one million distinct accepted records directly into PostgreSQL 16 and then used the SDK for bootstrap and shared writes. Each client selected its own 5,000-record collection and an initially empty shared collection. The test checked every ordinal once, checked that the neighboring collection was empty and compared all 200 shared writes on each of the 200 clients.
+
+| Measurement | Result |
+| --- | ---: |
+| Seed time, excluded from bootstrap | 63.38 s |
+| Initial sync and verification | 154.10 s |
+| Shared writes, convergence and verification | 7.18 s |
+| Verified shared copies | 40,000 |
+| Peak Node RSS | 714 MiB |
+
+This is a single development run during beta hardening. A four-client soak ran on the same host. The million rows were seeded using SQL. The exercise measures scoped reads and shared delivery. It does not establish a million-write ingestion rate, multi-host latency or a guaranteed capacity.
+
+To reproduce, build the release service and SDK, set DATABASE_URL to a disposable UTF-8 database, and leave ports 8190 and 8191 free. The harness retains seeded database rows. Use a fresh application for each run.
+
+```sh
+export DRIFT_APP="load-$(openssl rand -hex 8)"
+export DRIFT_TOKEN="$(openssl rand -hex 32)"
+npm run scale -- seed 200 5000
+npm run scale -- verify 200 5000
+```
+
 ## Reconnecting 32 clients on v0.3
 
 Each client queues 100 documents offline. The timer starts when all 3,200 writes are ready for replay and stops after verifying every expected row. The full-feed run sends all records to every client. In the grouped runs, four clients share each collection. Each client must see the other three clients' documents in its group and no records from the seven other collections. The load generator uses a broad development token with narrower client selections. Server-enforced grants are tested separately in the [integration suite](../tests/suite.mjs).
